@@ -58,3 +58,39 @@ Mel Karaoke aufr33 / viperx 与 MDX23C InstVoc HQ2 权重和 YAML 来自用户�
 镜像未明确声明这两份权重的许可，代码 MIT 不扩展到权重；原始与转换权重仅保留在 NO_TRACK。
 Mel forward 依据上述固定 MSST，MDX23C TFC/TDF v3 和矩形 OLA 依据上述固定 UVR 重实现。
 独立参考源码不进入 Git；合成 golden 数据由原创微型权重生成，不包含真实权重或用户歌曲。
+
+## 扩展权重及参考实现
+
+[固定预设表](configs/extended-presets.json) 按模型记录原始文件、仓库修订、SHA-256 与许可标注。
+anvuew 的 [Karaoke](https://huggingface.co/anvuew/karaoke_bs_roformer/tree/0d4423d42e12cf2ba39ae09171028507b8a2a7be) 和
+[FT1](https://huggingface.co/anvuew/BS-RoFormer/tree/24988f47270cb3529b62c4f3bbb8234f4586de9b) 模型卡标注 GPL-3.0。
+其余扩展预设涉及 pcunwa、frazer、becruily、GaboxR67、aufr33 及 noblebarkrr 镜像。
+`unspecified` 表示未确认该份权重的许可，下载前请核对作者条款。此处仅提供原始文件定位与本地转换，不分发这些权重。
+
+Large-Inst v2 以 [pcunwa 的专用 forward](https://huggingface.co/pcunwa/BS-Roformer-Large-Inst/blob/94ea5d723ef7aceeeb211472a7bb42ad6ce4ee0d/bs_roformer.py) 为数值参考，Rust 复用自己的 Transformer、RMSNorm 与掩码头。该 Python 文件仅用于开发比对。
+新增的三个 ONNX 沿用 TRvlvr 发布源。DSP 参数按 [application_data 固定表](https://github.com/TRvlvr/application_data/blob/08b5a45777dc75f03bec9f8e2c106023b3b0278c/mdx_model_data/model_data_new.json) 核对，运行时只按完整 SHA-256 匹配。
+
+七模型 v15 的组合、模型顺序与逐频点系数来自 [ugamii/ugamii-vocal-ensemble](https://github.com/ugamii/ugamii-vocal-ensemble/tree/0d97044f42a43399af9ad942e614459dea04d317)。
+系数由用户运行助手从固定上游脚本导出。其代码及系数的 MIT 许可如下，模型 checkpoint 各自适用其作者条款。
+
+> MIT License
+>
+> Copyright (c) 2026 ugamii
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.

@@ -4,6 +4,8 @@
 
 支持 WAV、FLAC、MP3。输出为 44.1 kHz、float32 双声道 WAV，并附带一份 `run.json`。模型放在 `models/`，结果放在 `outputs/`，示例歌曲放在 `audio/`。
 
+基础模型及 Ancha Releases 下载见下文。[扩展模型与融合](docs/extended-models.md) 另列 18 个固定 RoFormer 预设、3 个经典 MDX 和 `ensemble` 命令。Karaoke 可先试 `bs-karaoke-anvuew`，伴奏直出可试 `large-v2-inst`。扩展模型从各自的上游下载。
+
 ## 构建
 
 需要 Rust 1.92.0。首次构建要联网拉取依赖。
@@ -62,7 +64,7 @@ target/release/ancha separate 'audio/ReoNa - Amore.mp3' \
 
 各模型写出的文件名、参数和准备权重的方法见[使用说明](docs/usage.md)。构建、测试和数值比对见[开发文档](docs/development.md)。
 
-### 各模型的输出
+### 基础模型的输出
 
 | 命令里的模型 | 结果 |
 |---|---|
@@ -81,7 +83,7 @@ target/release/ancha separate 'audio/ReoNa - Amore.mp3' \
 
 ## 模型权重
 
-权重不随源码分发，按模型发布在 [Releases](https://github.com/3tic-project/Ancha/releases) 的 `weights/` 标签下。目录型模型把 `manifest.json` 和 `model.safetensors` 放进 `models/<名字>/`，经典 MDX 的 `.onnx` 直接放进 `models/`；每个 release 都带校验文件（目录型为 `SHA256SUMS`，经典 MDX 为 `<文件名>.onnx.sha256`）和该模型的用法、来源与许可说明。
+权重不随源码分发。以下基础模型按模型发布在 [Releases](https://github.com/3tic-project/Ancha/releases) 的 `weights/` 标签下。目录型模型把 `manifest.json` 和 `model.safetensors` 放进 `models/<名字>/`，经典 MDX 的 `.onnx` 直接放进 `models/`；每个 release 都带校验文件（目录型为 `SHA256SUMS`，经典 MDX 为 `<文件名>.onnx.sha256`）和该模型的用法、来源与许可说明。
 
 | 模型 | 权重 |
 |---|---|

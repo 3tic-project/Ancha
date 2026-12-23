@@ -174,3 +174,30 @@ Linux 构建去掉 `accelerate`：`cargo build --release --locked`（需要转�
 （同一二进制、多后端串行，先预热缓存）和 `scripts/benchmark-matrix.sh`（新旧二进制对比）测速，
 与 [速度优化记录](speed-optimization.md)、[CUDA 记录](cuda.md) 的 profile 记录对照；
 对照基线可从提交 `4221ed0`（上一轮）或 `f55bfb1`（CUDA 之前）构建。
+
+## 扩展模型的 CPU 波形回归
+
+[扩展模型与融合](extended-models.md)列出各预设、权重准备和推理命令。以下回归在 Linux x86_64 使用 Rust 1.92.0、Flex FP32、PyTorch 2.2.2+cpu 与 ONNX Runtime 1.20.1。先建立 Python 参考环境并安装 `scripts/requirements-mdx-parity.txt` 的依赖。下载到 `models/` 的扩展 checkpoint 按预设 ID 命名，原始 MDX 使用发布文件名。仅运行所选项。
+
+```bash
+CARGO_PROFILE_RELEASE_OPT_LEVEL=2 cargo build --release --locked --no-default-features --features convert,onnx
+bash scripts/fetch-reference.sh
+bash scripts/fetch-extra-reference.sh
+mkdir -p NO_TRACK/reference/large-inst
+curl -fL https://huggingface.co/pcunwa/BS-Roformer-Large-Inst/raw/94ea5d723ef7aceeeb211472a7bb42ad6ce4ee0d/bs_roformer.py \
+  -o NO_TRACK/reference/large-inst/bs_roformer.py
+python3 scripts/download-presets.py bs-karaoke-anvuew large-v2-inst
+bash scripts/download-models.sh mdx
+RAYON_NUM_THREADS=4 python3 scripts/parity-extended.py bs-karaoke-anvuew large-v2-inst UVR-MDX-NET-Inst_HQ_4.onnx
+```
+
+脚本在临时目录转换权重，自动生成 22050 帧、44.1 kHz 双声道合成 WAV，并检查每个预测头。目录模型使用单块 22050 点、overlap 1，ONNX 按原生块长补齐。输出目录默认为 `outputs/check`。可另传已有的 `leap-xe-voc` 和 `deux` 做对照，此时将原始文件分别命名为 `models/leap-xe-voc.ckpt` 和 `models/deux.ckpt`。
+
+[实测结果](reports/extended-parity.json)记录各预测头的最大绝对误差和波形信噪比。门槛为 max_abs < 1e-3 且 SNR > 50 dB。七模型对照将同一批 Rust 人声 WAV 按作者顺序交给固定版本的 `ensemble.py::blend_vocals`，再逆序传入 Ancha 的 `band-avg`。该项只验证融合计算。以上测试未覆盖原生长上下文整曲、GPU 运行或干净源 SDR。
+
+复核七模型融合时，先按[使用步骤](extended-models.md)准备上游 `ensemble.py` 和系数文件，再在同一输出根目录生成七份单模型结果。
+
+```bash
+python3 scripts/parity-extended.py resurrection-voc resurrection-2-voc leap-voc leap-xe-voc anvuew-ft1 deux mel-kim-ft2
+python3 scripts/prepare-ugamii.py NO_TRACK/ugamii/ensemble.py --verify-runs outputs/check
+```

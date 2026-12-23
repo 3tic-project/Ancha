@@ -8,6 +8,7 @@ mod hyperace;
 pub mod mdx;
 pub mod mdx23c;
 pub mod network;
+pub mod presets;
 pub mod roformer;
 pub mod spatial;
 pub mod weights;

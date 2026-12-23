@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Family {
     BsRoformer,
+    BsRoformerLarge,
     MelBandRoformer,
     HyperaceV2,
 }
@@ -66,24 +67,29 @@ impl ModelConfig {
                 && self.overlap <= 16,
             "invalid chunk settings"
         );
-        ensure!(
-            !self.stems.is_empty()
-                && self.stems.len() <= 2
-                && self
-                    .stems
-                    .iter()
-                    .all(|s| s == "vocals" || s == "instrumental" || s == "lead_vocals"),
-            "invalid stem labels"
-        );
-        ensure!(
-            self.stems.len() == 1 || self.stems[0] != self.stems[1],
-            "duplicate stems"
-        );
-        ensure!(
-            !self.stems.iter().any(|s| s == "lead_vocals")
-                || (self.family == Family::MelBandRoformer && self.stems.len() == 1),
-            "lead vocals require a single-head Mel karaoke model"
-        );
+        let labels: Vec<_> = self.stems.iter().map(String::as_str).collect();
+        let valid = match labels.as_slice() {
+            ["vocals"]
+            | ["instrumental"]
+            | ["vocals", "instrumental"]
+            | ["instrumental", "vocals"] => true,
+            ["lead_vocals"] => matches!(self.family, Family::BsRoformer | Family::MelBandRoformer),
+            ["lead_vocals", "karaoke_mix"] => self.family == Family::MelBandRoformer,
+            _ => false,
+        };
+        ensure!(valid, "invalid stem labels or order for this family");
+        if self.family == Family::BsRoformerLarge {
+            ensure!(
+                labels == ["instrumental"]
+                    && self.dim == 256
+                    && self.depth == 12
+                    && self.heads == 8
+                    && self.head_dim == 64
+                    && self.bands.len() == 62
+                    && !self.zero_dc,
+                "Large v2 requires the 12+4 layer instrumental architecture with DC preserved"
+            );
+        }
         ensure!((2..=256).contains(&self.bands.len()), "invalid band count");
         let bins = self.n_fft / 2 + 1;
         let mut coverage = vec![0; bins];
@@ -170,13 +176,9 @@ impl ModelConfig {
             .expect("bundled karaoke config")
     }
 
-    pub fn hyperace_v2(instrumental: bool) -> Self {
+    pub fn bs_62(instrumental: bool) -> Self {
         let mut c = Self::leap_xe(instrumental);
-        c.family = Family::HyperaceV2;
         c.depth = 12;
-        c.chunk_samples = 960_000;
-        c.overlap = 4;
-        c.zero_dc = false;
         let mut offset = 0;
         c.bands = std::iter::repeat_n(2, 24)
             .chain(std::iter::repeat_n(4, 12))
@@ -191,6 +193,16 @@ impl ModelConfig {
             })
             .collect();
         c
+    }
+
+    pub fn hyperace_v2(instrumental: bool) -> Self {
+        Self {
+            family: Family::HyperaceV2,
+            chunk_samples: 960_000,
+            overlap: 4,
+            zero_dc: false,
+            ..Self::bs_62(instrumental)
+        }
     }
 }
 

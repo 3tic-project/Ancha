@@ -39,6 +39,25 @@ enum Command {
     Inspect { model: PathBuf },
     /// Separate audio into float32 stems. Accepts a RoFormer package or classic MDX ONNX.
     Separate(SeparateArgs),
+    /// Blend aligned separation runs and derive the other stem from the original mix.
+    Ensemble {
+        input: PathBuf,
+        /// Repeat once per separation directory containing run.json and WAVs.
+        #[arg(long = "run", required = true)]
+        runs: Vec<PathBuf>,
+        #[arg(long, short = 'o')]
+        output: PathBuf,
+        #[arg(long, value_enum, default_value = "vocals")]
+        stem: ancha::ensemble::Stem,
+        #[arg(long, value_enum, default_value = "avg")]
+        method: ancha::ensemble::Method,
+        /// Comma-separated average weights in --run order. Defaults to equal weights.
+        #[arg(long, value_delimiter = ',')]
+        weights: Vec<f64>,
+        /// JSON per-model frequency weights for --method band-avg.
+        #[arg(long)]
+        band_weights: Option<PathBuf>,
+    },
     /// Compare the original scalar reference with tiled GEMM attention.
     Bench {
         #[arg(long, default_value_t = 256)]
@@ -166,6 +185,23 @@ fn main() {
 
 fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::Ensemble {
+            input,
+            runs,
+            output,
+            stem,
+            method,
+            weights,
+            band_weights,
+        } => ancha::ensemble::ensemble(
+            &input,
+            &runs,
+            &output,
+            stem,
+            method,
+            &weights,
+            band_weights.as_deref(),
+        )?,
         Command::Inspect { model } => {
             if model.extension().is_some_and(|v| v == "onnx") {
                 #[cfg(feature = "onnx")]
@@ -367,7 +403,15 @@ fn run() -> Result<()> {
                     "Mel karaoke preset checkpoint checksum mismatch"
                 );
             }
-            let (config, url, license) = if let Some(path) = config {
+            let mut presets = ancha_models::presets::extended()?;
+            let (config, url, license) = if let Some(entry) = presets.remove(&preset) {
+                ensure!(config.is_none(), "{preset} has a fixed config");
+                ensure!(
+                    ancha_models::weights::sha256_file(&checkpoint)? == entry.sha256,
+                    "{preset} checkpoint checksum mismatch"
+                );
+                (entry.config()?, entry.url, entry.license)
+            } else if let Some(path) = config {
                 (
                     serde_json::from_slice::<ModelConfig>(&std::fs::read(path)?)?,
                     if preset == "deux" { "https://huggingface.co/becruily/mel-band-roformer-deux/tree/2da74427d682a3df47a774378fc24d7a1a0cdaad" } else { "user-supplied checkpoint" }.into(),
@@ -375,14 +419,14 @@ fn run() -> Result<()> {
                 )
             } else {
                 match preset.as_str() {
-                "leap-xe-voc" | "leap-xe-inst" => (ModelConfig::leap_xe(preset=="leap-xe-inst"),
+                "leap-xe-voc" => (ModelConfig::leap_xe(false),
                     "https://huggingface.co/pcunwa/BS-Roformer-Leap/tree/4e47d6662ae82eaa8b4ac4329fe66099a843b48e".into(),"not specified by checkpoint author".into()),
                 "hyperace-v2-voc" | "hyperace-v2-inst" => (ModelConfig::hyperace_v2(preset=="hyperace-v2-inst"),
                     "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/tree/5b1f8283125d5e4a3614d0e3635a636e09c84059".into(),"not specified by checkpoint author".into()),
                 "mel-karaoke-aufr33-viperx" => (ModelConfig::mel_karaoke(),
                     "https://huggingface.co/Derur/UVR-models/tree/f3bb9a312519f4404dde996ef1054ec30353c46f/mel_band_roformer_karaoke_aufr33_viperx_sdr_10".into(),
                     "not specified by the checkpoint mirror".into()),
-                _ => anyhow::bail!("unknown preset; use leap-xe-voc / leap-xe-inst / hyperace-v2-voc / hyperace-v2-inst / mel-karaoke-aufr33-viperx / mdx23c-inst-voc-hq2, or supply --config"),
+                _ => anyhow::bail!("unknown preset {preset}; see configs/extended-presets.json and docs/usage.md, or supply --config"),
             }
             };
             let m = ancha_models::convert::convert_checkpoint(

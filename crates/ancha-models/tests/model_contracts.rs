@@ -113,7 +113,14 @@ fn manifests_reject_unknown_schema_holes_duplicate_stems_and_invalid_digests() {
     assert!(bad.validate().is_err());
     let mut bad = config.clone();
     bad.stems = vec!["lead_vocals".into()];
+    bad.validate().unwrap();
+    bad.stems.push("karaoke_mix".into());
     assert!(bad.validate().is_err());
+    bad.stems = vec!["karaoke_mix".into()];
+    assert!(bad.validate().is_err());
+    let mut spatial = ModelConfig::hyperace_v2(false);
+    spatial.stems = vec!["lead_vocals".into()];
+    assert!(spatial.validate().is_err());
     let mut m = Manifest {
         schema_version: 1,
         model_id: "leap-xe-voc".into(),
@@ -168,4 +175,64 @@ fn strict_loader_rejects_missing_wrong_shape_nonfinite_and_unused_tensors() {
             .is_err()
     );
     assert!(weights.finish().is_err());
+}
+
+#[test]
+fn extended_presets_bind_the_correct_band_layout_task_and_context() {
+    use ancha_models::{config::Family, presets::extended};
+    let presets = extended().unwrap();
+    let mut digests = std::collections::HashSet::new();
+    for entry in presets.values() {
+        entry.config().unwrap();
+        assert_eq!(entry.sha256.len(), 64);
+        assert!(entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(digests.insert(&entry.sha256));
+        let revision = entry
+            .url
+            .split("/resolve/")
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        assert_eq!(revision.len(), 40);
+        assert!(revision.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    let get = |id: &str| presets[id].config().unwrap();
+    for (id, chunk) in [
+        ("bs-karaoke-anvuew", 640000),
+        ("bs-karaoke-frazer-becruily", 882000),
+    ] {
+        let c = get(id);
+        assert_eq!(c.stems, ["lead_vocals"]);
+        assert_eq!(
+            (
+                c.family,
+                c.bands.len(),
+                c.depth,
+                c.hop,
+                c.chunk_samples,
+                c.overlap
+            ),
+            (Family::BsRoformer, 62, 12, 512, chunk, 4)
+        );
+    }
+    assert_eq!(get("leap-xe-inst").bands.len(), 90);
+    assert_eq!(get("leap-inst").bands.len(), 62);
+    assert_eq!(get("resurrection-inst").hop, 441);
+    assert_eq!(get("resurrection-voc").hop, 512);
+    assert_eq!(get("revive-2").dim, 512);
+    assert_eq!(get("revive-3e").hop, 441);
+    assert_eq!(get("mel-big-beta7").depth, 8);
+    assert_eq!(get("mel-gabox-fv7z-inst").stems, ["instrumental"]);
+    assert_eq!(get("mel-karaoke-gabox-aufr").mask_expansion, 1);
+    assert_eq!(get("mel-karaoke-gabox").overlap, 8);
+    assert_eq!(
+        get("mel-karaoke-becruily").stems,
+        ["lead_vocals", "karaoke_mix"]
+    );
+    let mut large = get("large-v2-inst");
+    assert_eq!(large.family, Family::BsRoformerLarge);
+    large.zero_dc = true;
+    assert!(large.validate().is_err());
 }

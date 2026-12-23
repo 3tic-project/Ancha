@@ -4,7 +4,7 @@ Ancha 把一首歌分成若干条 float32 WAV。运行时只需要编好的 `anc
 
 | 位置 | 内容 |
 |---|---|
-| `models/` | 转换好的模型包、四个 ONNX，以及下载下来的原始 checkpoint |
+| `models/` | 转换好的模型包、七个 ONNX，以及下载下来的原始 checkpoint |
 | `audio/` | 用户自行准备的歌曲；命令以 `ReoNa - Amore.mp3` 为例，文件不随源码分发 |
 | `outputs/` | 分离结果。每个任务一个子目录，里面是 WAV 和 `run.json` |
 
@@ -59,7 +59,7 @@ target/release/ancha separate 'audio/ReoNa - Amore.mp3' \
 
 第一次在某块 GPU 上跑某个模型时，会编译并试选内核，可能多花几分钟。之后会用缓存。
 
-各模型的命令见 [README 的快速开始](../README.md#快速开始)。十个模型串行处理同一首歌：
+各模型的命令见 [README 的快速开始](../README.md#快速开始)。下面的示例按顺序处理已准备好的模型，跳过缺失项。
 
 ```bash
 cargo run --release --features cuda --example separate_all -- --backend cuda
@@ -67,7 +67,11 @@ cargo run --release --features cuda --example separate_all -- --backend cuda
 
 汇总写到 `outputs/separate-all-<后端>-<时间>/summary.json`，每个模型一个子目录。`--only deux,mdx23c-inst-voc-hq2` 可以只跑其中几个。单个模型的 SDK 例子是 `examples/separate`。
 
-## 输出文件
+## 扩展模型与多模型融合
+
+[完整列表与用法](extended-models.md)覆盖 BS / Mel Karaoke、Revive、Resurrection、Leap、Large-Inst、Gabox、Big Beta、Kim FT2 和新增的三个 MDX。用 `ancha ensemble` 融合同一音频片段的分离结果。
+
+## 基础模型的输出文件
 
 | 模型 | 直接预测 | 另一条 |
 |---|---|---|
@@ -105,7 +109,7 @@ cargo run --release --features cuda --example separate_all -- --backend cuda
 
 ## 准备模型
 
-`models/` 里已经有转换好的包和四个 ONNX 时，直接 `--model`。换一台机器时用脚本下载，再用 `convert`（编译时要带 `--features convert`）：
+`models/` 里已经有转换好的包和七个 ONNX 时，直接 `--model`。换一台机器时用脚本下载，再用 `convert`（编译时要带 `--features convert`）：
 
 ```bash
 bash scripts/download-leap.sh
@@ -127,6 +131,6 @@ target/release/ancha convert \
   --preset mdx23c-inst-voc-hq2 --output models/mdx23c-inst-voc-hq2
 ```
 
-预设还有 `leap-xe-inst`。Deux 要一份导出的配置，步骤在[开发文档](development.md#转换-deux)。四个 ONNX 由 `download-models.sh` 直接放到 `models/`，不用转换。
+`leap-xe-inst` 已纳入[固定修订下载与转换](extended-models.md)。Deux 要一份导出的配置，步骤在[开发文档](development.md#转换-deux)。七个 ONNX 由 `download-models.sh` 直接放到 `models/`，不用转换。
 
 模型文件的使用许可与代码许可分开，见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

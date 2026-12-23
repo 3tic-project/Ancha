@@ -54,12 +54,12 @@ struct MaskHead<B: Backend> {
 struct Axis<B: Backend> {
     time: Transformer<B>,
     frequency: Transformer<B>,
+    post_norm: Option<SourceNorm<B>>,
 }
 
 pub struct Roformer<B: Backend> {
     groups: Vec<BandGroup<B>>,
     axes: Vec<Axis<B>>,
-    final_norm: Option<SourceNorm<B>>,
     masks: Vec<MaskHead<B>>,
     segmentation: Option<Segm<B>>,
     config: ModelConfig,
@@ -130,31 +130,38 @@ impl<B: Backend> Roformer<B> {
             column += count * width;
         }
         let normalized = c.family == Family::MelBandRoformer;
-        let axes = (0..c.depth)
-            .map(|i| {
-                Ok(Axis {
+        // Large v2 has a second stack inside the mask head. Both stacks end
+        // in RMSNorm, so the intermediate normalization cannot be folded away.
+        let mut stacks = vec![("layers", c.depth, "final_norm")];
+        if c.family == Family::BsRoformerLarge {
+            stacks.push(("mask_estimators.0.layers", 4, "mask_estimators.0.norm"));
+        }
+        let mut axes = Vec::new();
+        for (prefix, depth, norm) in stacks {
+            for i in 0..depth {
+                axes.push(Axis {
                     time: Transformer::load(
                         &mut w,
-                        &format!("layers.{i}.0"),
+                        &format!("{prefix}.{i}.0"),
                         c,
                         normalized,
                         device,
                     )?,
                     frequency: Transformer::load(
                         &mut w,
-                        &format!("layers.{i}.1"),
+                        &format!("{prefix}.{i}.1"),
                         c,
                         normalized,
                         device,
                     )?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let final_norm = if normalized {
-            None
-        } else {
-            Some(SourceNorm::load(&mut w, "final_norm", c.dim, device)?)
-        };
+                    post_norm: if !normalized && i + 1 == depth {
+                        Some(SourceNorm::load(&mut w, norm, c.dim, device)?)
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
         // BS depth counts all Linears; Mel depth counts hidden layers only.
         let hidden_layers = if normalized {
             c.mask_depth
@@ -264,7 +271,6 @@ impl<B: Backend> Roformer<B> {
         Ok(Self {
             groups,
             axes,
-            final_norm,
             masks,
             segmentation,
             config: c.clone(),
@@ -336,9 +342,9 @@ impl<B: Backend> Roformer<B> {
             let y = dense(axis.time.forward(x, rope, plan).swap_dims(0, 1));
             let rope = frequency_rope[fi].as_ref().expect("frequency rotary table");
             x = dense(axis.frequency.forward(y, rope, plan).swap_dims(0, 1));
-        }
-        if let Some(norm) = &self.final_norm {
-            x = norm.forward(x);
+            if let Some(norm) = &axis.post_norm {
+                x = norm.forward(x);
+            }
         }
         let spatial = match &self.segmentation {
             Some(segm) => {

@@ -1,0 +1,309 @@
+{
+  "scope": "CPU FP32 waveform parity on a synthetic stereo signal, not source separation SDR. RoFormer uses a single 22050-sample chunk with overlap=1. Classic MDX uses its native shape.",
+  "sample_rate": 44100,
+  "samples_per_channel": 22050,
+  "backend": "cpu-flex",
+  "torch": "2.2.2+cpu",
+  "onnxruntime": "1.20.1",
+  "build": "Rust 1.92.0, release opt-level=2, no-default-features, convert,onnx",
+  "input_pcm_sha256": "2bb3bd26bec13066836432ba4bb3797410ccc186f8bdbee1293b4db0c72503b1",
+  "thresholds": {
+    "max_abs_lt": 0.001,
+    "waveform_snr_db_gt": 50
+  },
+  "results": [
+    {
+      "model_id": "bs-karaoke-anvuew",
+      "weights_sha256": "fdc145cf779b87c9d0f8c627dd5f9aa0224e1c09d2333b97035db3cc1c8a4009",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "lead_vocals",
+          "max_abs": 3.427267074584961e-07,
+          "waveform_snr_db": 122.15757059298197
+        }
+      ]
+    },
+    {
+      "model_id": "bs-karaoke-frazer-becruily",
+      "weights_sha256": "7a0fbdde8ce69ac65b273a0ade2b5427f3a303d163b153e1f2d64b78e13b654f",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "lead_vocals",
+          "max_abs": 1.885928213596344e-08,
+          "waveform_snr_db": 117.20679089585826
+        }
+      ]
+    },
+    {
+      "model_id": "leap-xe-inst",
+      "weights_sha256": "2dec44dbc039052d28f96700f54d8c724bb7249e78977b762c3cc7d9dca52656",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 1.341104507446289e-07,
+          "waveform_snr_db": 131.6339641948375
+        }
+      ]
+    },
+    {
+      "model_id": "revive-2",
+      "weights_sha256": "215b322499b5dd1d24463828e509323a2eababb42c70073e5f3f4ca3bbfff0b0",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 1.6391277313232422e-07,
+          "waveform_snr_db": 130.95346072158546
+        }
+      ]
+    },
+    {
+      "model_id": "revive-3e",
+      "weights_sha256": "72d396ea13c3c8b3380cb65a9924b3909b1605bbdc2cb57cc41339e0cea4d41e",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 1.6391277313232422e-07,
+          "waveform_snr_db": 130.64423480093777
+        }
+      ]
+    },
+    {
+      "model_id": "resurrection-inst",
+      "weights_sha256": "cef870eb01203bce4a08fab004e619f0128f3b2bd1bc449179a2912436accfc3",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 1.5795230865478516e-06,
+          "waveform_snr_db": 112.14620448149884
+        }
+      ]
+    },
+    {
+      "model_id": "resurrection-voc",
+      "weights_sha256": "46a5c565913e61ce5c4d0fe5f90b1275415b3d96c225b8a62973b429a194ab5b",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 1.268745108973235e-10,
+          "waveform_snr_db": 102.12584673579741
+        }
+      ]
+    },
+    {
+      "model_id": "leap-inst",
+      "weights_sha256": "15770060d69996e05153916f34e201458733ad8f8d07398ae67bb51055d68cc7",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 1.4901161193847656e-07,
+          "waveform_snr_db": 132.30107048177229
+        }
+      ]
+    },
+    {
+      "model_id": "large-v2-inst",
+      "weights_sha256": "146d472624e6bbf078fc2c790e50a8e39f0ef48dd803b1b2bff02ad6fdf8521e",
+      "reference": "Large-Inst/94ea5d723ef7aceeeb211472a7bb42ad6ce4ee0d;bs_roformer.py=fc4a907999e151bc8272b62e7829757ac4384bfccd4aae7dff6ff961a9d1af57",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 1.1920928955078125e-07,
+          "waveform_snr_db": 132.65740643442226
+        }
+      ]
+    },
+    {
+      "model_id": "mel-karaoke-gabox-aufr",
+      "weights_sha256": "ccdceffa60254c5cc3e924123e2570ff2b93d25a69fd94790b2489209729ae66",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "lead_vocals",
+          "max_abs": 1.825392246246338e-07,
+          "waveform_snr_db": 105.7551732834684
+        }
+      ]
+    },
+    {
+      "model_id": "mel-karaoke-gabox",
+      "weights_sha256": "b81b1b9e26aa9aa5b0406d810421ee98747633f3a92cd99d62276b466c8b5835",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "lead_vocals",
+          "max_abs": 8.642673492431641e-07,
+          "waveform_snr_db": 110.3390448418674
+        }
+      ]
+    },
+    {
+      "model_id": "mel-gabox-fv7z-inst",
+      "weights_sha256": "58999ad36c6e68510922d2689321cb085f3e55a17e614a9c1a5e21ed160d1054",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 8.791685104370117e-07,
+          "waveform_snr_db": 111.50947632474582
+        }
+      ]
+    },
+    {
+      "model_id": "mel-big-beta7",
+      "weights_sha256": "3b6fa4dbb458e0fc858b92743a342b1bfb41ce367cb57cf50a6223052f887fc4",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 1.0949463558063144e-11,
+          "waveform_snr_db": 98.58373274884825
+        }
+      ]
+    },
+    {
+      "model_id": "mel-karaoke-becruily",
+      "weights_sha256": "693d6f422db820abf53cd02b39b5904e8327f14a42d624a432a4336ea2f871be",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "lead_vocals",
+          "max_abs": 7.525086402893066e-07,
+          "waveform_snr_db": 101.76897291811864
+        },
+        {
+          "stem": "karaoke_mix",
+          "max_abs": 1.043081283569336e-06,
+          "waveform_snr_db": 122.3965375244801
+        }
+      ]
+    },
+    {
+      "model_id": "resurrection-2-voc",
+      "weights_sha256": "a907b91b2bceea4c91360e201868ae9d9c1cbb2b1ab7d6c71b6d0b332647b411",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 2.2737367544323206e-11,
+          "waveform_snr_db": 105.37612320882268
+        }
+      ]
+    },
+    {
+      "model_id": "leap-voc",
+      "weights_sha256": "c19163b59663d2ccab910cc1c9309361d9e7ca1cda6d242605d9039b68cc53f4",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 2.3419488570652902e-11,
+          "waveform_snr_db": 105.55991919163878
+        }
+      ]
+    },
+    {
+      "model_id": "anvuew-ft1",
+      "weights_sha256": "8667e093c5d69324c918163d3295fa558636ffca3b16887a6f333b1a37efbf6c",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 7.776179700158536e-11,
+          "waveform_snr_db": 105.97831065591173
+        }
+      ]
+    },
+    {
+      "model_id": "mel-kim-ft2",
+      "weights_sha256": "735f47396fb23b5869777eeab3e63fe31aa7039690d5813eece1d3c2d91b8bab",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 2.2351741790771484e-07,
+          "waveform_snr_db": 130.61587601883127
+        }
+      ]
+    },
+    {
+      "model_id": "mdx-inst-hq-4",
+      "weights_sha256": "3c4b5b9b05090fdf238f38ba5046813982d50e2a652e9cb3324ea79720c3c9c8",
+      "reference": "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1;application_data/08b5a45777dc75f03bec9f8e2c106023b3b0278c",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 5.662441253662109e-07,
+          "waveform_snr_db": 119.27170490287111
+        }
+      ]
+    },
+    {
+      "model_id": "mdx-inst-hq-5",
+      "weights_sha256": "811cb24095d865763752310848b7ec86aeede0626cb05749ab35350e46897000",
+      "reference": "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1;application_data/08b5a45777dc75f03bec9f8e2c106023b3b0278c",
+      "predictions": [
+        {
+          "stem": "instrumental",
+          "max_abs": 1.5422701835632324e-06,
+          "waveform_snr_db": 103.2239246717708
+        }
+      ]
+    },
+    {
+      "model_id": "mdx-voc-ft",
+      "weights_sha256": "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111",
+      "reference": "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1;application_data/08b5a45777dc75f03bec9f8e2c106023b3b0278c",
+      "predictions": [
+        {
+          "stem": "all_vocals",
+          "max_abs": 5.992129445075989e-06,
+          "waveform_snr_db": 100.80184844664768
+        }
+      ]
+    },
+    {
+      "model_id": "leap-xe-voc",
+      "weights_sha256": "23446229b01cfc5858e4fce68b8b6bd97e66b55533ee5ba98d1b303a03393b1b",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 2.248157215944957e-11,
+          "waveform_snr_db": 104.21876292335148
+        }
+      ]
+    },
+    {
+      "model_id": "deux",
+      "weights_sha256": "f3c834281220b9bd03b1879f1632d33d4ce529f073cfee7106a4d46cb4235bce",
+      "reference": "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2",
+      "predictions": [
+        {
+          "stem": "vocals",
+          "max_abs": 1.6987323760986328e-06,
+          "waveform_snr_db": 92.79488057780327
+        },
+        {
+          "stem": "instrumental",
+          "max_abs": 1.7434358596801758e-06,
+          "waveform_snr_db": 103.61385474908144
+        }
+      ]
+    }
+  ],
+  "ugamii_v15": {
+    "scope": "Same seven Rust vocal WAVs supplied to the v15 Python blender and Ancha band-avg in reversed model order.",
+    "revision": "0d97044f42a43399af9ad942e614459dea04d317",
+    "max_abs": 2.421438694000244e-08,
+    "waveform_snr_db": 128.82113534603943,
+    "reconstruction_max_abs": 1.1408701539039612e-08
+  }
+}

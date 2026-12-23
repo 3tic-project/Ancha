@@ -25,6 +25,8 @@ pub fn convert_checkpoint(
     config.validate()?;
     let revision = if config.family == crate::config::Family::HyperaceV2 {
         "HyperACE/5b1f8283125d5e4a3614d0e3635a636e09c84059;bs_roformer.py=48571e20d70ea8f245cffc6afbfa279f62042e7ba16fbaa3fe43dd2cbc25e1db"
+    } else if config.family == crate::config::Family::BsRoformerLarge {
+        "Large-Inst/94ea5d723ef7aceeeb211472a7bb42ad6ce4ee0d;bs_roformer.py=fc4a907999e151bc8272b62e7829757ac4384bfccd4aae7dff6ff961a9d1af57"
     } else {
         "MSST/84b1eac0887756b4f1a9d7a1ff49105939749ed2"
     };

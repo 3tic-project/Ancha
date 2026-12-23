@@ -59,6 +59,9 @@ overlap=4，不能把普通 BS 权重或设置套入该模型。3 秒单块 pari
 | UVR_MDXNET_KARA | 主唱分离 | lead_vocals | karaoke_mix | 6144 / 2048 / 256 | 1.035 |
 | UVR_MDXNET_KARA_2 | 主唱分离 | karaoke_mix | lead_vocals | 5120 / 2048 / 256 | 1.065 |
 | UVR-MDX-NET-Inst_HQ_2 | 全部人声分离 | instrumental | all_vocals | 6144 / 3072 / 256 | 1.033 |
+| UVR-MDX-NET-Inst_HQ_4 | 全部人声分离 | instrumental | all_vocals | 5120 / 2560 / 256 | 1.019 |
+| UVR-MDX-NET-Inst_HQ_5 | 全部人声分离 | instrumental | all_vocals | 5120 / 2560 / 256 | 1.010 |
+| UVR-MDX-NET-Voc_FT | 全部人声分离 | all_vocals | instrumental | 7680 / 3072 / 256 | 1.021 |
 
 文件名可更改，注册按完整 SHA256 识别。未注册摘要拒绝运行，防止猜测 FFT 或预测轨语义。
 普通任务的人声包含和声。写出的文件一律是 `vocals.wav` 和 `instrument.wav`：上表里的人声轨（all_vocals、lead_vocals）对应 `vocals.wav`，伴奏和卡拉 OK 伴唱（instrumental、karaoke_mix）对应 `instrument.wav`。KARA 2 的预测是伴唱，因此 `instrument.wav` 是模型输出。

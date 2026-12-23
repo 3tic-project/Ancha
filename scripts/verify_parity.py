@@ -5,6 +5,7 @@ Use a one-chunk Rust run: --chunk-samples <WAV frames> --overlap 1.
 The released Rust runtime does not import or execute this script.
 """
 import argparse
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -58,6 +59,17 @@ def main():
         cls = module.BSRoformer
         common.pop("zero_dc")
         common["freqs_per_bands"] = tuple(map(len, c["bands"]))
+    elif c["family"] == "bs-roformer-large":
+        path = args.reference / "large-inst" / "bs_roformer.py"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != "fc4a907999e151bc8272b62e7829757ac4384bfccd4aae7dff6ff961a9d1af57":
+            raise ValueError("unexpected Large v2 reference source")
+        spec = importlib.util.spec_from_file_location("large_reference", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cls = module.BSRoformer
+        common.pop("zero_dc")
+        common["freqs_per_bands"] = tuple(map(len, c["bands"]))
     elif c["family"] == "bs-roformer":
         cls = importlib.import_module("models.bs_roformer.bs_roformer").BSRoformer
         common["freqs_per_bands"] = tuple(map(len, c["bands"]))
@@ -72,6 +84,7 @@ def main():
             state = state[key]
             break
     model.load_state_dict(state, strict=True)
+    del state
     source, sr = sf.read(args.input, dtype="float32", always_2d=True)
     assert sr == c["sample_rate"] and source.shape[1] == 2
     with torch.inference_mode():
@@ -80,6 +93,7 @@ def main():
         forward_seconds = time.perf_counter() - start
     if result.ndim == 2:
         result = result[None]
+    assert result.shape[0] == len(c["stems"])
     comparisons = []
     for stem, expected in zip(c["stems"], result):
         actual, rate = sf.read(args.rust_output / f"{output_stem(stem)}.wav", dtype="float32", always_2d=True)

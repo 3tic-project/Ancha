@@ -1,0 +1,211 @@
+{
+  "bs-karaoke-anvuew": {
+    "url": "https://huggingface.co/anvuew/karaoke_bs_roformer/resolve/0d4423d42e12cf2ba39ae09171028507b8a2a7be/karaoke_bs_roformer_anvuew.ckpt",
+    "sha256": "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4",
+    "license": "gpl-3.0",
+    "base": "bs62",
+    "stems": [
+      "lead_vocals"
+    ],
+    "chunk_samples": 640000,
+    "overlap": 4
+  },
+  "bs-karaoke-frazer-becruily": {
+    "url": "https://huggingface.co/becruily/bs-roformer-karaoke/resolve/a1acef3592c43eb91bcc433adc393c911a947414/bs_roformer_karaoke_frazer_becruily.ckpt",
+    "sha256": "eb90ee24c1154d83fbcfd27e96182f19e061557cc6e4746953125e08c29389f9",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "lead_vocals"
+    ],
+    "chunk_samples": 882000,
+    "overlap": 4
+  },
+  "leap-xe-inst": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/4e47d6662ae82eaa8b4ac4329fe66099a843b48e/Xe/bs_leap_xe_inst.ckpt",
+    "sha256": "33ee9415f491d257fa7a79f6e92a80d647bc71ed622bfef9a137b6e4250307d3",
+    "license": "unspecified",
+    "base": "xe",
+    "stems": [
+      "instrumental"
+    ],
+    "chunk_samples": 881559,
+    "overlap": 2
+  },
+  "revive-2": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Revive/resolve/3f912884cdf9cbe8549297ce465f86a38572236c/bs_roformer_revive2.ckpt",
+    "sha256": "58098850c882a7472dad39f99fb8040ce6eaafe671cfe9881d89aea276bbb5f5",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 2,
+    "dim": 512,
+    "hop": 441
+  },
+  "revive-3e": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Revive/resolve/3f912884cdf9cbe8549297ce465f86a38572236c/bs_roformer_revive3e.ckpt",
+    "sha256": "1b0751b9a15c591407c3b77f08eb4ad3005e42e96051f3f2b39760f1130c467b",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 2,
+    "dim": 512,
+    "hop": 441
+  },
+  "resurrection-inst": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Resurrection/resolve/8fc1a62f765e3e738db8394d7e87e379acc4c675/BS-Roformer-Resurrection-Inst.ckpt",
+    "sha256": "16311025a5133ae6411760ccfe9e3e66b31a01d9d8bec0a03fa7ec4bedac7a15",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "instrumental"
+    ],
+    "chunk_samples": 749259,
+    "overlap": 2,
+    "hop": 441
+  },
+  "resurrection-voc": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Resurrection/resolve/8fc1a62f765e3e738db8394d7e87e379acc4c675/BS-Roformer-Resurrection.ckpt",
+    "sha256": "9dbfe5cb572e4ed32a15ec727d7bd06c8d7aba97509e6fda5bc008bb1e0b2dd5",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 785920,
+    "overlap": 2
+  },
+  "leap-inst": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/4e47d6662ae82eaa8b4ac4329fe66099a843b48e/bs_roformer_leap_inst.ckpt",
+    "sha256": "1459b5eb70d7e1a805d8d080cb0d1abfcd06dc3931daedecad59944a8f7a0a57",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "instrumental"
+    ],
+    "chunk_samples": 881559,
+    "overlap": 2,
+    "depth": 16
+  },
+  "large-v2-inst": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Large-Inst/resolve/94ea5d723ef7aceeeb211472a7bb42ad6ce4ee0d/bs_large_v2_inst.ckpt",
+    "sha256": "09251ab8b5bb892414a6ab8aa80a1be30c17852d5e7f4e76943610de049e4bc4",
+    "license": "unspecified",
+    "base": "large",
+    "stems": [
+      "instrumental"
+    ],
+    "chunk_samples": 960000,
+    "overlap": 4
+  },
+  "mel-karaoke-gabox-aufr": {
+    "url": "https://huggingface.co/GaboxR67/MelBandRoformers/resolve/7860d31d8cc1c73b46c1cbdc2b497210c97478ae/melbandroformers/karaoke/small_karaoke_gaboxaufr.ckpt",
+    "sha256": "6182fc508c0791d5a2ee4121b51f5ae9115a1bdbd209a8688b0620f4fd17fdca",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "lead_vocals"
+    ],
+    "chunk_samples": 352800,
+    "overlap": 1,
+    "mask_expansion": 1
+  },
+  "mel-karaoke-gabox": {
+    "url": "https://huggingface.co/GaboxR67/MelBandRoformers/resolve/7860d31d8cc1c73b46c1cbdc2b497210c97478ae/melbandroformers/karaoke/Karaoke_GaboxV1.ckpt",
+    "sha256": "296fd8c3b3dc9d8f7d7301405c001829bfafcb86d254af2e2e9095689da242ea",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "lead_vocals"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 8
+  },
+  "mel-gabox-fv7z-inst": {
+    "url": "https://huggingface.co/GaboxR67/MelBandRoformers/resolve/7860d31d8cc1c73b46c1cbdc2b497210c97478ae/melbandroformers/instrumental/Inst_GaboxFv7z.ckpt",
+    "sha256": "ef229f0dcd370c1767e4292981c59e5248814da45f32bfacebcc0f28adaa30a1",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "instrumental"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 2
+  },
+  "mel-big-beta7": {
+    "url": "https://huggingface.co/pcunwa/Mel-Band-Roformer-big/resolve/1508d1ed7c54cb0017b2cbfaabdaf3ca87d2cf74/big_beta7.ckpt",
+    "sha256": "9d68b9a8689a3500c45d3418a7811934e557760db07285f483088a0965b0eb88",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 676935,
+    "overlap": 2,
+    "depth": 8
+  },
+  "mel-karaoke-becruily": {
+    "url": "https://huggingface.co/becruily/mel-band-roformer-karaoke/resolve/e72a04155780f42da902736369f19bfded189fe8/mel_band_roformer_karaoke_becruily.ckpt",
+    "sha256": "d3aa262ac01df870b9fc033e9c7b6cad33fe04fc9c148b6c40841326a515a0e0",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "lead_vocals",
+      "karaoke_mix"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 8
+  },
+  "resurrection-2-voc": {
+    "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/283025218e6447db47da1ad18df3c2f67ca8d66d/bs_roformer/bs_resurrection2_quality_test_unwa.ckpt",
+    "sha256": "02b935058ce77d3ed36d3834afcd8cc150a0c7dba1c27d3b1a35a92157b913ae",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 881559,
+    "overlap": 2,
+    "depth": 16
+  },
+  "leap-voc": {
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/4e47d6662ae82eaa8b4ac4329fe66099a843b48e/bs_roformer_leap_voc.ckpt",
+    "sha256": "8c0e4bfff6be150a12582a7c236379aa42102b7f43831900df5b2addf924da7c",
+    "license": "unspecified",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 881559,
+    "overlap": 2,
+    "depth": 16
+  },
+  "anvuew-ft1": {
+    "url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+    "sha256": "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395",
+    "license": "gpl-3.0",
+    "base": "bs62",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 960000,
+    "overlap": 4
+  },
+  "mel-kim-ft2": {
+    "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/283025218e6447db47da1ad18df3c2f67ca8d66d/mel_band_roformer/mbr_kimft2_unwa.ckpt",
+    "sha256": "5ed7b9e4c2eebbec7a7e5e8113058f7b68ba5e6048db8eaccfbbeb884c7884c0",
+    "license": "unspecified",
+    "base": "mel60",
+    "stems": [
+      "vocals"
+    ],
+    "chunk_samples": 485100,
+    "overlap": 2
+  }
+}

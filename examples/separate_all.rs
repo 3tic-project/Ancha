@@ -27,7 +27,7 @@ use std::{
 };
 
 /// Package directory or ONNX file under `--models`, and what it predicts.
-const MODELS: [(&str, &str); 10] = [
+const MODELS: [(&str, &str); 13] = [
     (
         "leap-xe-voc",
         "BS-RoFormer Leap Xe: vocals, residual instrumental",
@@ -65,6 +65,18 @@ const MODELS: [(&str, &str); 10] = [
         "UVR-MDX-NET-Inst_HQ_2.onnx",
         "MDX Inst HQ 2: instrumental, residual all vocals",
     ),
+    (
+        "UVR-MDX-NET-Inst_HQ_4.onnx",
+        "MDX Inst HQ 4: instrumental, residual all vocals",
+    ),
+    (
+        "UVR-MDX-NET-Inst_HQ_5.onnx",
+        "MDX Inst HQ 5: instrumental, residual all vocals",
+    ),
+    (
+        "UVR-MDX-NET-Voc_FT.onnx",
+        "MDX Voc FT: all vocals, residual instrumental",
+    ),
 ];
 
 #[derive(Parser)]
@@ -99,9 +111,21 @@ fn main() -> Result<()> {
         kind.label(),
         kind.label()
     );
+    let extra = ancha_models::presets::extended()?;
+    let mut models = MODELS.to_vec();
+    for (name, entry) in &extra {
+        let config = entry.config()?;
+        let description = match (config.stems[0].as_str(), config.stems.len()) {
+            ("lead_vocals", 2) => "lead vocals and karaoke mix",
+            ("lead_vocals", _) => "lead vocals, residual karaoke mix",
+            ("instrumental", _) => "instrumental, residual vocals",
+            _ => "vocals, residual instrumental",
+        };
+        models.push((name, description));
+    }
     for name in &args.only {
         ensure!(
-            MODELS.iter().any(|(model, _)| model == name),
+            models.iter().any(|(model, _)| model == name),
             "unknown model {name}"
         );
     }
@@ -142,7 +166,7 @@ fn main() -> Result<()> {
     });
     let started = Instant::now();
     let mut failed = 0;
-    for (name, description) in MODELS {
+    for (name, description) in models {
         if !args.only.is_empty() && !args.only.iter().any(|n| n == name) {
             continue;
         }

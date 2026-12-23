@@ -34,8 +34,11 @@ pub struct MdxConfig {
 }
 impl MdxConfig {
     pub fn identify(path: &Path) -> Result<Self> {
-        let digest = sha256_file(path)?;
-        let (name, task, predicted, residual, fft, bins, compensate) = match digest.as_str() {
+        Self::from_sha256(&sha256_file(path)?)
+    }
+
+    fn from_sha256(digest: &str) -> Result<Self> {
+        let (name, task, predicted, residual, fft, bins, compensate) = match digest {
             "f4f365207c56deb115bceedff3ad8fe98a751c745f9e370cecec6226b8b47184" => (
                 "mdx-9482",
                 "all_vocals",
@@ -72,13 +75,40 @@ impl MdxConfig {
                 3072,
                 1.033,
             ),
+            "3c4b5b9b05090fdf238f38ba5046813982d50e2a652e9cb3324ea79720c3c9c8" => (
+                "mdx-inst-hq-4",
+                "all_vocals",
+                "instrumental",
+                "all_vocals",
+                5120,
+                2560,
+                1.019,
+            ),
+            "811cb24095d865763752310848b7ec86aeede0626cb05749ab35350e46897000" => (
+                "mdx-inst-hq-5",
+                "all_vocals",
+                "instrumental",
+                "all_vocals",
+                5120,
+                2560,
+                1.01,
+            ),
+            "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111" => (
+                "mdx-voc-ft",
+                "all_vocals",
+                "all_vocals",
+                "instrumental",
+                7680,
+                3072,
+                1.021,
+            ),
             _ => bail!(
                 "unregistered ONNX checksum {digest}; refusing to guess FFT or stem semantics"
             ),
         };
         Ok(Self {
             model_id: name.into(),
-            weights_sha256: digest,
+            weights_sha256: digest.into(),
             task: task.into(),
             predicted: predicted.into(),
             residual: residual.into(),
@@ -88,7 +118,11 @@ impl MdxConfig {
             bins,
             frames: 256,
             compensate,
-            source_revision: "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1".into(),
+            source_revision: match name {
+                "mdx-inst-hq-4" | "mdx-inst-hq-5" | "mdx-voc-ft" =>
+                    "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1;application_data/08b5a45777dc75f03bec9f8e2c106023b3b0278c",
+                _ => "UVR/5517e0cf0d1acd16a1618eeedec596957523f9e1",
+            }.into(),
         })
     }
     pub fn chunk_samples(&self) -> usize {
@@ -594,5 +628,53 @@ impl<B: Backend> Mdx<B> {
         }
         let graph = Graph::from_bytes(&bytes, optimized, d)?;
         Ok(Self { config, graph })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MdxConfig;
+
+    #[test]
+    fn additional_uvr_graphs_require_exact_digests_and_dsp() {
+        for (digest, predicted, fft, bins, gain) in [
+            (
+                "3c4b5b9b05090fdf238f38ba5046813982d50e2a652e9cb3324ea79720c3c9c8",
+                "instrumental",
+                5120,
+                2560,
+                1.019,
+            ),
+            (
+                "811cb24095d865763752310848b7ec86aeede0626cb05749ab35350e46897000",
+                "instrumental",
+                5120,
+                2560,
+                1.01,
+            ),
+            (
+                "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111",
+                "all_vocals",
+                7680,
+                3072,
+                1.021,
+            ),
+        ] {
+            let c = MdxConfig::from_sha256(digest).unwrap();
+            assert_eq!(c.predicted, predicted);
+            assert_eq!(
+                c.residual,
+                if predicted == "instrumental" {
+                    "all_vocals"
+                } else {
+                    "instrumental"
+                }
+            );
+            assert_eq!(
+                (c.n_fft, c.bins, c.compensate, c.hop, c.frames),
+                (fft, bins, gain, 1024, 256)
+            );
+        }
+        assert!(MdxConfig::from_sha256(&"0".repeat(64)).is_err());
     }
 }
