@@ -63,6 +63,7 @@ impl BackendKind {
             conv_gemm: self == Self::Cuda,
             fused_attention: self == Self::Cuda,
             custom_gemm: self == Self::Cuda,
+            host_fast_ops: self == Self::Cpu,
         }
     }
     /// MDX: patch-gather GEMM convolution on GPUs, Burn conv2d (im2col) on CPU.

@@ -157,25 +157,43 @@ fn blend(
         let hi = (end + FFT).min(n);
         let mut selected = stft.forward(&planes[0][lo..hi])?;
         if method == Method::BandAvg {
-            for (i, z) in selected.data.iter_mut().enumerate() {
-                *z *= bands[0][i % BINS];
+            let w0 = &bands[0];
+            for frame in selected.data.chunks_exact_mut(BINS) {
+                for (z, &w) in frame.iter_mut().zip(w0) {
+                    *z *= w;
+                }
             }
         }
         for (index, plane) in planes.iter().enumerate().skip(1) {
             let next = stft.forward(&plane[lo..hi])?;
-            for (i, (z, other)) in selected.data.iter_mut().zip(next.data).enumerate() {
-                let replace = match method {
-                    Method::MinFft => other.norm_sqr() < z.norm_sqr(),
-                    Method::MaxSpec => other.norm_sqr() > z.norm_sqr(),
-                    Method::BandAvg => {
-                        *z += other * bands[index][i % BINS];
-                        continue;
+            match method {
+                Method::MinFft => {
+                    for (z, other) in selected.data.iter_mut().zip(next.data) {
+                        if other.norm_sqr() < z.norm_sqr() {
+                            *z = other;
+                        }
                     }
-                    Method::Avg => unreachable!(),
-                };
-                if replace {
-                    *z = other;
                 }
+                Method::MaxSpec => {
+                    for (z, other) in selected.data.iter_mut().zip(next.data) {
+                        if other.norm_sqr() > z.norm_sqr() {
+                            *z = other;
+                        }
+                    }
+                }
+                Method::BandAvg => {
+                    let wi = &bands[index];
+                    for (dst_frame, src_frame) in selected
+                        .data
+                        .chunks_exact_mut(BINS)
+                        .zip(next.data.chunks_exact(BINS))
+                    {
+                        for ((z, &other), &w) in dst_frame.iter_mut().zip(src_frame).zip(wi) {
+                            *z += other * w;
+                        }
+                    }
+                }
+                Method::Avg => unreachable!(),
             }
         }
         let decoded = stft.inverse(&selected, hi - lo, false)?;
@@ -272,19 +290,27 @@ pub fn ensemble(
             serde_json::json!({"run":dir,"model_id":r.model_id,"weights_sha256":r.weights_sha256}),
         );
     }
-    let mut prediction = Audio {
+    let planes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2)
+            .map(|channel| {
+                let ch_planes: Vec<&[f32]> = tracks
+                    .iter()
+                    .map(|x| x.planes[channel].as_slice())
+                    .collect();
+                let weights = &weights;
+                let bands = &bands;
+                scope.spawn(move || blend(&ch_planes, method, weights, bands))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("ensemble channel worker panicked"))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let prediction = Audio {
         sample_rate: 44100,
-        planes: Vec::new(),
+        planes,
     };
-    for channel in 0..2 {
-        let planes = tracks
-            .iter()
-            .map(|x| x.planes[channel].as_slice())
-            .collect::<Vec<_>>();
-        prediction
-            .planes
-            .push(blend(&planes, method, &weights, &bands)?);
-    }
     drop(tracks);
     let residual = residual_audio(&mix, &prediction)?;
     let parent = output

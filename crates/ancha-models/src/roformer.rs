@@ -81,6 +81,8 @@ pub struct AttentionPlan {
     /// Transformer projections through the hand-written GEMM ([`crate::fused::linear`]) where
     /// the backend and shape allow; rows are always folded then.
     pub custom_gemm: bool,
+    /// CPU Flex fast path: skip redundant dense copies before attention matmul and apply RoPE directly on host memory.
+    pub host_fast_ops: bool,
 }
 impl AttentionPlan {
     pub fn validate(self) -> Result<()> {
@@ -140,6 +142,7 @@ impl Default for AttentionPlan {
             conv_gemm: false,
             fused_attention: false,
             custom_gemm: false,
+            host_fast_ops: false,
         }
     }
 }
@@ -151,18 +154,30 @@ pub struct RopeTables<B: Backend> {
     cos: Tensor<B, 2>,
     sin: Tensor<B, 2>,
     swap: Tensor<B, 1, Int>,
+    cos_half: Vec<f32>,
+    sin_half: Vec<f32>,
+    heads: usize,
 }
 impl<B: Backend> RopeTables<B> {
     pub fn new(freqs: &[f32], tokens: usize, heads: usize, scale: f32, device: &B::Device) -> Self {
         let width = heads * freqs.len() * 2;
+        let half = freqs.len();
+        let mut cos_half = Vec::with_capacity(tokens * half);
+        let mut sin_half = Vec::with_capacity(tokens * half);
         let mut cos = Vec::with_capacity(tokens * width);
         let mut sin = Vec::with_capacity(tokens * width);
         for t in 0..tokens {
+            for &f in freqs {
+                let (s, c) = (t as f32 * f).sin_cos();
+                cos_half.push(c * scale);
+                sin_half.push(s * scale);
+            }
             for _ in 0..heads {
-                for &f in freqs {
-                    let (s, c) = (t as f32 * f).sin_cos();
-                    cos.extend([c * scale, c * scale]);
-                    sin.extend([-s * scale, s * scale]);
+                for i in 0..half {
+                    let c = cos_half[t * half + i];
+                    let s = sin_half[t * half + i];
+                    cos.extend([c, c]);
+                    sin.extend([-s, s]);
                 }
             }
         }
@@ -171,6 +186,9 @@ impl<B: Backend> RopeTables<B> {
             cos: Tensor::from_data(TensorData::new(cos, [1, tokens * width]), device),
             sin: Tensor::from_data(TensorData::new(sin, [1, tokens * width]), device),
             swap: Tensor::from_data(TensorData::new(swap, [width]), device),
+            cos_half,
+            sin_half,
+            heads,
         }
     }
     /// `[groups, tokens, heads*head_dim]` rotated in place of the original layout.
@@ -183,6 +201,43 @@ impl<B: Backend> RopeTables<B> {
             .reshape([groups, tokens * width]);
         (x.reshape([groups, tokens * width]).mul(self.cos.clone()) + swapped.mul(self.sin.clone()))
             .reshape([groups, tokens, width])
+    }
+
+    /// Host-memory in-place interleaved RoPE for CPU backends (bit-exact with `apply`).
+    pub fn apply_host(&self, x: Tensor<B, 3>) -> Tensor<B, 3> {
+        let x = match crate::cpu_fast::rope_inplace(x, &self.cos_half, &self.sin_half, self.heads) {
+            Ok(y) => return y,
+            Err(x) => x,
+        };
+        let device = x.device();
+        let [groups, tokens, width] = x.dims();
+        let head_dim = width / self.heads;
+        let half = head_dim / 2;
+        let mut td = x.into_data();
+        if let Ok(slice) = td.as_mut_slice::<f32>() {
+            for g in 0..groups {
+                let g_off = g * tokens * width;
+                for t in 0..tokens {
+                    let t_off = g_off + t * width;
+                    let cs_off = t * half;
+                    let c_row = &self.cos_half[cs_off..cs_off + half];
+                    let s_row = &self.sin_half[cs_off..cs_off + half];
+                    for h in 0..self.heads {
+                        let row = &mut slice[t_off + h * head_dim..t_off + (h + 1) * head_dim];
+                        for i in 0..half {
+                            let x0 = row[2 * i];
+                            let x1 = row[2 * i + 1];
+                            let c = c_row[i];
+                            let s = s_row[i];
+                            row[2 * i] = x0 * c - x1 * s;
+                            row[2 * i + 1] = x1 * c + x0 * s;
+                        }
+                    }
+                }
+            }
+            return Tensor::from_data(td, &device);
+        }
+        self.apply(Tensor::from_data(td, &device))
     }
 }
 
@@ -260,12 +315,29 @@ impl<B: Backend> Attention<B> {
         let (h, d) = (self.heads, self.head_dim);
         let x = unit_norm(x);
         let split = |t: Tensor<B, 3>| t.reshape([groups, tokens, h, d]);
-        let q = split(rope.query.apply(linear3(&self.q, x.clone(), plan)));
-        let k = split(rope.key.apply(linear3(&self.k, x.clone(), plan)));
+        let q_lin = linear3(&self.q, x.clone(), plan);
+        let k_lin = linear3(&self.k, x.clone(), plan);
+        let (q, k) = if plan.host_fast_ops {
+            (split(rope.query.apply_host(q_lin)), split(rope.key.apply_host(k_lin)))
+        } else {
+            (split(rope.query.apply(q_lin)), split(rope.key.apply(k_lin)))
+        };
         let v = split(linear3(&self.v, x.clone(), plan));
-        let out = token_major_attention(q, k, v, plan);
-        let gates = sigmoid(linear3(&self.gates, x, plan)).reshape([groups, tokens, h, 1]);
-        let out = out.mul(gates).reshape([groups, tokens, h * d]);
+        let out = if plan.host_fast_ops && !plan.fused_attention {
+            let att_hm = prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan);
+            let gate_logits = linear3(&self.gates, x, plan);
+            match crate::cpu_fast::gate_and_flatten(att_hm, gate_logits) {
+                Ok(gated) => gated,
+                Err((att_hm, gate_logits)) => {
+                    let gates = sigmoid(gate_logits).reshape([groups, tokens, h, 1]);
+                    att_hm.swap_dims(1, 2).mul(gates).reshape([groups, tokens, h * d])
+                }
+            }
+        } else {
+            let out = token_major_attention(q, k, v, plan);
+            let gates = sigmoid(linear3(&self.gates, x, plan)).reshape([groups, tokens, h, 1]);
+            out.mul(gates).reshape([groups, tokens, h * d])
+        };
         linear3(&self.output, out, plan)
     }
 }
@@ -332,6 +404,10 @@ fn token_major_attention<B: Backend>(
     {
         return out;
     }
+    if plan.host_fast_ops {
+        return prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan)
+            .swap_dims(1, 2);
+    }
     let heads_major = |t: Tensor<B, 4>| dense(t.swap_dims(1, 2));
     prescaled_attention(heads_major(q), heads_major(k), heads_major(v), plan).swap_dims(1, 2)
 }
@@ -355,7 +431,12 @@ fn prescaled_attention<B: Backend>(
         for i in (0..tokens).step_by(query_tile) {
             let nq = query_tile.min(tokens - i);
             let scores = qg.clone().narrow(2, i, nq).matmul(kg.clone());
-            query_outputs.push(softmax(scores, 3).matmul(vg.clone()));
+            let probs = if plan.host_fast_ops {
+                crate::cpu_fast::softmax_last_inplace(scores).unwrap_or_else(|s| softmax(s, 3))
+            } else {
+                softmax(scores, 3)
+            };
+            query_outputs.push(probs.matmul(vg.clone()));
         }
         group_outputs.push(cat(query_outputs, 2));
     }
@@ -449,7 +530,12 @@ impl<B: Backend> Transformer<B> {
             return y;
         }
         let x = self.attention.forward(x.clone(), rope, plan) + x;
-        let hidden = gelu(linear3(&self.ff_in, unit_norm(x.clone()), plan));
+        let ff_pre = linear3(&self.ff_in, unit_norm(x.clone()), plan);
+        let hidden = if plan.host_fast_ops {
+            crate::cpu_fast::gelu_inplace(ff_pre).unwrap_or_else(gelu)
+        } else {
+            gelu(ff_pre)
+        };
         let y = linear3(&self.ff_out, hidden, plan) + x;
         if let Some(norm) = &self.output_norm {
             norm.forward(y)

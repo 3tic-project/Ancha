@@ -339,9 +339,19 @@ impl<B: Backend> Roformer<B> {
         for (axis, &(ti, fi)) in self.axes.iter().zip(&self.rope_index) {
             ensure!(!cancelled.load(Ordering::Relaxed), "task cancelled");
             let rope = time_rope[ti].as_ref().expect("time rotary table");
-            let y = dense(axis.time.forward(x, rope, plan).swap_dims(0, 1));
+            let t_out = axis.time.forward(x, rope, plan);
+            let y = if plan.host_fast_ops {
+                crate::cpu_fast::transpose_01(t_out).unwrap_or_else(|v| dense(v.swap_dims(0, 1)))
+            } else {
+                dense(t_out.swap_dims(0, 1))
+            };
             let rope = frequency_rope[fi].as_ref().expect("frequency rotary table");
-            x = dense(axis.frequency.forward(y, rope, plan).swap_dims(0, 1));
+            let f_out = axis.frequency.forward(y, rope, plan);
+            x = if plan.host_fast_ops {
+                crate::cpu_fast::transpose_01(f_out).unwrap_or_else(|v| dense(v.swap_dims(0, 1)))
+            } else {
+                dense(f_out.swap_dims(0, 1))
+            };
             if let Some(norm) = &axis.post_norm {
                 x = norm.forward(x);
             }

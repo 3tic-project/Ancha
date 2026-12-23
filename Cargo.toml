@@ -37,7 +37,7 @@ cpu-opt = ["simd", "dep:burn-ndarray", "burn-ndarray/multi-threads"]
 
 [dependencies]
 ancha-audio = { path = "crates/ancha-audio" }
-ancha-models = { path = "crates/ancha-models" }
+ancha-models = { path = "crates/ancha-models", features = ["flex"] }
 ancha-kernels = { path = "crates/ancha-kernels" }
 anyhow.workspace = true
 serde.workspace = true

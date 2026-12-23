@@ -17,6 +17,8 @@ pub struct Stft {
     pub n_fft: usize,
     pub hop: usize,
     window: Vec<f32>,
+    window_scaled: Vec<f32>,
+    window_sq: Vec<f32>,
     forward: Arc<dyn RealToComplex<f32>>,
     inverse: Arc<dyn ComplexToReal<f32>>,
     time: Vec<f32>,
@@ -37,9 +39,25 @@ impl Stft {
         Ok(Self {
             n_fft,
             hop,
-            window: (0..n_fft)
-                .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos())
-                .collect(),
+            window: {
+                (0..n_fft)
+                    .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos())
+                    .collect()
+            },
+            window_scaled: {
+                let scale = 1.0 / n_fft as f32;
+                (0..n_fft)
+                    .map(|i| (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos()) * scale)
+                    .collect()
+            },
+            window_sq: {
+                (0..n_fft)
+                    .map(|i| {
+                        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos();
+                        w * w
+                    })
+                    .collect()
+            },
             time: forward.make_input_vec(),
             frequency: forward.make_output_vec(),
             forward_scratch: forward.make_scratch_vec(),
@@ -61,12 +79,19 @@ impl Stft {
         let frames = signal.len() / self.hop + 1;
         let bins = self.n_fft / 2 + 1;
         let mut data = Vec::with_capacity(frames * bins);
+        let pad = self.n_fft / 2;
         for t in 0..frames {
-            for i in 0..self.n_fft {
-                let index = t * self.hop + i;
-                let reflected =
-                    reflect_index(index as isize - self.n_fft as isize / 2, signal.len());
-                self.time[i] = signal[reflected] * self.window[i];
+            let start = (t * self.hop) as isize - pad as isize;
+            if start >= 0 && (start as usize + self.n_fft) <= signal.len() {
+                let slice = &signal[start as usize..start as usize + self.n_fft];
+                for ((dst, &x), &w) in self.time.iter_mut().zip(slice).zip(&self.window) {
+                    *dst = x * w;
+                }
+            } else {
+                for i in 0..self.n_fft {
+                    let reflected = reflect_index(start + i as isize, signal.len());
+                    self.time[i] = signal[reflected] * self.window[i];
+                }
             }
             self.forward.process_with_scratch(
                 &mut self.time,
@@ -99,7 +124,6 @@ impl Stft {
         );
         let mut output = vec![0.0f32; total];
         let mut denominator = vec![0.0f32; total];
-        let scale = 1.0 / self.n_fft as f32;
         for t in 0..spectrum.frames {
             self.frequency
                 .copy_from_slice(&spectrum.data[t * spectrum.bins..(t + 1) * spectrum.bins]);
@@ -114,9 +138,16 @@ impl Stft {
                 &mut self.inverse_scratch,
             )?;
             let start = t * self.hop;
-            for (i, &w) in self.window.iter().enumerate() {
-                output[start + i] += self.time[i] * scale * w;
-                denominator[start + i] += w * w;
+            let out_slice = &mut output[start..start + self.n_fft];
+            let den_slice = &mut denominator[start..start + self.n_fft];
+            for (((dst, den), &x), (&ws, &w2)) in out_slice
+                .iter_mut()
+                .zip(den_slice.iter_mut())
+                .zip(&self.time)
+                .zip(self.window_scaled.iter().zip(&self.window_sq))
+            {
+                *dst += x * ws;
+                *den += w2;
             }
         }
         let mut result = Vec::with_capacity(length);
