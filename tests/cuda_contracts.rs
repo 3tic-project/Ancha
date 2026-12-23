@@ -110,8 +110,11 @@ fn cuda_implicit_gemm_convolution_matches_backend_convolution() {
     // position counts off the 128 / 4 grid, two batch items.
     for (batch, ci, co, k, s, p, h, w, bias) in [
         (1, 8, 16, 1, 1, 0, 9, 13, false),
+        (1, 16, 128, 1, 1, 0, 16, 16, false),
         (2, 16, 48, 3, 1, 1, 11, 23, true),
+        (1, 16, 192, 3, 1, 1, 12, 16, false),
         (1, 8, 130, 3, 1, 1, 7, 37, true),
+        (1, 16, 256, 3, 1, 1, 16, 16, false),
         (2, 48, 40, 2, 2, 0, 10, 31, false),
     ] {
         let x = wave([batch, ci, h, w], 0.3, &d);
@@ -398,6 +401,77 @@ fn cuda_custom_gemm_matches_burn_matmul() {
         .is_none()
     );
     assert!(fused::linear(&wave([4, 12], 0.0, &d), &wave([12, 128], 0.0, &d), none()).is_none());
+}
+
+#[test]
+fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
+    let d = device();
+    for (shape, eps) in [([2, 16, 7, 13], 1e-5), ([1, 12, 32, 32], 1e-8)] {
+        let x = wave(shape, 0.2, &d);
+        let gamma = wave([1, shape[1], 1, 1], 0.9, &d).add_scalar(1.1);
+        let beta = wave([1, shape[1], 1, 1], 1.7, &d);
+        let base = fused::instance_norm(&x, &gamma, &beta, eps).expect("instance_norm");
+        let silu_ref = base.clone() * sigmoid(base.clone());
+        let silu_fused =
+            fused::instance_norm_act(&x, &gamma, &beta, eps, ancha_models::cpu_fast::NormAct::Silu)
+                .expect("instance_norm_silu");
+        assert!(max_abs(silu_ref, silu_fused) < 1e-5);
+        let gelu_ref = gelu(base);
+        let gelu_fused =
+            fused::instance_norm_act(&x, &gamma, &beta, eps, ancha_models::cpu_fast::NormAct::Gelu)
+                .expect("instance_norm_gelu");
+        assert!(max_abs(gelu_ref, gelu_fused) < 1e-5);
+    }
+    // Verify 1-pass shifted variance keeps full precision even with a large DC offset.
+    {
+        let shape = [1, 8, 32, 32];
+        let x = wave(shape, 0.4, &d).add_scalar(250.0);
+        let gamma = wave([1, 8, 1, 1], 0.3, &d).add_scalar(1.0);
+        let beta = wave([1, 8, 1, 1], 1.2, &d);
+        let mean = x.clone().mean_dim(2).mean_dim(3);
+        let centered = x.clone() - mean;
+        let var = centered.clone().powf_scalar(2.0).mean_dim(2).mean_dim(3);
+        let expected = centered / var.add_scalar(1e-5).sqrt() * gamma.clone() + beta.clone();
+        let actual = fused::instance_norm(&x, &gamma, &beta, 1e-5).expect("shifted instance_norm");
+        let err = max_abs(expected, actual);
+        assert!(err < 1e-4, "shifted instance_norm large-mean error: {err}");
+    }
+
+    for (rows, dim) in [(19, 256), (33, 384), (7, 512), (11, 640)] {
+        let mut vals: Vec<f32> = (0..rows * dim)
+            .map(|i| (i as f32 * 0.31).sin() * 1.5)
+            .collect();
+        // Zero out row 0 to test 1e-12 denominator clamp.
+        vals[..dim].fill(0.0);
+        let x = Tensor::<Cuda, 2>::from_data(TensorData::new(vals, [rows, dim]), &d);
+        let scale = wave([dim], 0.7, &d).add_scalar(1.2);
+        let denom = x
+            .clone()
+            .mul(x.clone())
+            .sum_dim(1)
+            .sqrt()
+            .clamp_min(1e-12);
+        let expected_unit = x.clone().div(denom);
+        let actual_unit = fused::unit_norm(&x).expect("unit_norm");
+        assert!(
+            max_abs(expected_unit.clone(), actual_unit) < 1e-5,
+            "unit_norm [{rows}, {dim}]"
+        );
+        let expected_src = expected_unit.mul(scale.clone().unsqueeze());
+        let actual_src = fused::source_norm(&x, &scale).expect("source_norm");
+        assert!(
+            max_abs(expected_src, actual_src) < 1e-5,
+            "source_norm [{rows}, {dim}]"
+        );
+    }
+
+    for shape in [[17, 23, 256], [90, 13, 384]] {
+        let x = wave(shape, 0.5, &d);
+        let expected = ancha_models::roformer::dense(x.clone().swap_dims(0, 1));
+        let actual = fused::transpose_01(&x).expect("transpose_01");
+        assert_eq!(actual.dims(), [shape[1], shape[0], shape[2]]);
+        assert!(max_abs(expected, actual) < 1e-6);
+    }
 }
 
 #[test]

@@ -348,14 +348,14 @@ impl<B: Backend> Roformer<B> {
             let y = if plan.host_fast_ops {
                 crate::cpu_fast::transpose_01(t_out).unwrap_or_else(|v| dense(v.swap_dims(0, 1)))
             } else {
-                dense(t_out.swap_dims(0, 1))
+                crate::fused::transpose_01(&t_out).unwrap_or_else(|| dense(t_out.swap_dims(0, 1)))
             };
             let rope = frequency_rope[fi].as_ref().expect("frequency rotary table");
             let f_out = axis.frequency.forward(y, rope, plan);
             x = if plan.host_fast_ops {
                 crate::cpu_fast::transpose_01(f_out).unwrap_or_else(|v| dense(v.swap_dims(0, 1)))
             } else {
-                dense(f_out.swap_dims(0, 1))
+                crate::fused::transpose_01(&f_out).unwrap_or_else(|| dense(f_out.swap_dims(0, 1)))
             };
             if let Some(norm) = &axis.post_norm {
                 x = norm.forward(x);

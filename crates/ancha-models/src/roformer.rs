@@ -14,6 +14,9 @@ use burn::{
 
 /// `x / max(||x||₂, 1e-12)` over the last axis: F.normalize without the learned scale.
 pub fn unit_norm<B: Backend, const D: usize>(x: Tensor<B, D>) -> Tensor<B, D> {
+    if let Some(y) = crate::fused::unit_norm(&x) {
+        return y;
+    }
     let denominator = x
         .clone()
         .mul(x.clone())
@@ -63,6 +66,9 @@ impl<B: Backend> SourceNorm<B> {
             Ok(y) => return y,
             Err(x) => x,
         };
+        if let Some(y) = crate::fused::source_norm(&x, &self.scale) {
+            return y;
+        }
         unit_norm(x).mul(self.scale.clone().unsqueeze())
     }
 }

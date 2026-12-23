@@ -12,6 +12,7 @@ mod gemm;
 #[cfg(feature = "cuda")]
 mod norm;
 
+use crate::cpu_fast::NormAct;
 use burn::tensor::{Tensor, backend::Backend};
 
 /// Head width the fused attention kernel is specialised for.
@@ -185,7 +186,7 @@ pub fn conv2d<B: Backend>(
     stride: [usize; 2],
     padding: [usize; 2],
 ) -> Option<Tensor<B, 4>> {
-    let [_, channels, height, width] = x.dims();
+    let [batch, channels, height, width] = x.dims();
     let [out_channels, c, kh, kw] = weight.dims();
     let depth = c * kh * kw;
     if c != channels
@@ -199,6 +200,23 @@ pub fn conv2d<B: Backend>(
     }
     #[cfg(feature = "cuda")]
     {
+        // Pointwise 1×1 stride-1 pad-0 bias-free conv on batch=1 with 128-aligned positions is
+        // an exact [out_channels, c] · [c, H·W] GEMM, running at peak gemm.rs throughput.
+        if batch == 1
+            && kh == 1
+            && kw == 1
+            && stride == [1, 1]
+            && padding == [0, 0]
+            && bias.is_none()
+            && (height * width).is_multiple_of(128)
+            && available::<B>()
+        {
+            let w2 = weight.clone().reshape([out_channels, c]);
+            let x2 = x.clone().reshape([c, height * width]);
+            if let Some(y2) = linear(&w2, &x2, Epilogue::default()) {
+                return Some(y2.reshape([1, out_channels, height, width]));
+            }
+        }
         // Every operand as rank 4: the weight flattened to [o, depth, 1, 1], the bias to [o, 1, 1, 1].
         let weight = weight.clone().reshape([out_channels, depth, 1, 1]);
         let bias = bias.map(|b| b.clone().reshape([out_channels, 1, 1, 1]));
@@ -214,7 +232,7 @@ pub fn conv2d<B: Backend>(
     }
     #[cfg(not(feature = "cuda"))]
     {
-        let _ = (out_channels, bias);
+        let _ = (batch, out_channels, bias);
         None
     }
 }
@@ -226,6 +244,17 @@ pub fn instance_norm<B: Backend>(
     gamma: &Tensor<B, 4>,
     beta: &Tensor<B, 4>,
     eps: f32,
+) -> Option<Tensor<B, 4>> {
+    instance_norm_act(x, gamma, beta, eps, NormAct::None)
+}
+
+/// NCHW instance norm with optional fused SiLU / erf-GELU activation on CUDA.
+pub fn instance_norm_act<B: Backend>(
+    x: &Tensor<B, 4>,
+    gamma: &Tensor<B, 4>,
+    beta: &Tensor<B, 4>,
+    eps: f32,
+    act: NormAct,
 ) -> Option<Tensor<B, 4>> {
     let [n, c, h, w] = x.dims();
     if n == 0
@@ -240,7 +269,75 @@ pub fn instance_norm<B: Backend>(
     }
     #[cfg(feature = "cuda")]
     {
-        cube::dispatch(cube::Kernel::Norm { eps }, &[x, gamma, beta])
+        cube::dispatch(cube::Kernel::Norm { eps, act }, &[x, gamma, beta])
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = act;
+        None
+    }
+}
+
+/// `x / max(||x||₂, 1e-12)` over the last axis on CUDA when `dim % 4 == 0`.
+pub fn unit_norm<B: Backend, const D: usize>(x: &Tensor<B, D>) -> Option<Tensor<B, D>> {
+    let dims = x.dims();
+    let dim = dims[D - 1];
+    let rows: usize = dims[..D - 1].iter().product();
+    if rows == 0 || dim == 0 || !dim.is_multiple_of(4) {
+        return None;
+    }
+    #[cfg(feature = "cuda")]
+    {
+        if !available::<B>() {
+            return None;
+        }
+        let flat = x.clone().reshape([rows, dim]);
+        let out: Tensor<B, 2> =
+            cube::dispatch(cube::Kernel::UnitNorm { has_scale: false }, &[&flat])?;
+        Some(out.reshape(dims))
+    }
+    #[cfg(not(feature = "cuda"))]
+    None
+}
+
+/// `x / max(||x||₂, 1e-12) * scale` over the last axis on CUDA when `dim % 4 == 0`.
+pub fn source_norm<B: Backend, const D: usize>(
+    x: &Tensor<B, D>,
+    scale: &Tensor<B, 1>,
+) -> Option<Tensor<B, D>> {
+    let dims = x.dims();
+    let dim = dims[D - 1];
+    let rows: usize = dims[..D - 1].iter().product();
+    if rows == 0 || dim == 0 || !dim.is_multiple_of(4) || scale.dims() != [dim] {
+        return None;
+    }
+    #[cfg(feature = "cuda")]
+    {
+        if !available::<B>() {
+            return None;
+        }
+        let flat = x.clone().reshape([rows, dim]);
+        let sc = scale.clone().unsqueeze::<2>();
+        let out: Tensor<B, 2> =
+            cube::dispatch(cube::Kernel::UnitNorm { has_scale: true }, &[&flat, &sc])?;
+        Some(out.reshape(dims))
+    }
+    #[cfg(not(feature = "cuda"))]
+    None
+}
+
+/// Coalesced 128-bit `[G, T, D] -> [T, G, D]` transpose on CUDA when `D % 4 == 0`.
+pub fn transpose_01<B: Backend>(x: &Tensor<B, 3>) -> Option<Tensor<B, 3>> {
+    let [g, t, d] = x.dims();
+    if g == 0 || t == 0 || d == 0 || !d.is_multiple_of(4) {
+        return None;
+    }
+    #[cfg(feature = "cuda")]
+    {
+        if !available::<B>() {
+            return None;
+        }
+        cube::dispatch(cube::Kernel::Transpose01, &[x])
     }
     #[cfg(not(feature = "cuda"))]
     None
@@ -285,8 +382,12 @@ mod cube {
             padding: [usize; 2],
             bias: bool,
         },
-        /// `[x, gamma, beta]` NCHW → normalized `x`. `eps` is inside the root.
-        Norm { eps: f32 },
+        /// `[x, gamma, beta]` NCHW → normalized `x` + optional activation. `eps` is inside the root.
+        Norm { eps: f32, act: crate::cpu_fast::NormAct },
+        /// `[x [rows, dim], scale [1, dim]?]` → L2-normalized rows (optionally scaled).
+        UnitNorm { has_scale: bool },
+        /// `[x [G, T, D]]` → `[T, G, D]`.
+        Transpose01,
     }
     impl Kernel {
         fn id(self) -> &'static str {
@@ -296,6 +397,8 @@ mod cube {
                 Self::Linear { .. } => "ancha_gemm",
                 Self::Conv { .. } => "ancha_conv2d",
                 Self::Norm { .. } => "ancha_instance_norm",
+                Self::UnitNorm { .. } => "ancha_unit_norm",
+                Self::Transpose01 => "ancha_transpose_01",
             }
         }
         fn output_shape(self, inputs: &[Shape]) -> Shape {
@@ -314,7 +417,8 @@ mod cube {
                         |i: usize| (inputs[0][2 + i] + 2 * padding[i] - kernel[i]) / stride[i] + 1;
                     [inputs[0][0], inputs[1][0], out(0), out(1)].into()
                 }
-                Self::Norm { .. } => inputs[0].clone(),
+                Self::Norm { .. } | Self::UnitNorm { .. } => inputs[0].clone(),
+                Self::Transpose01 => [inputs[0][1], inputs[0][0], inputs[0][2]].into(),
             }
         }
     }
@@ -374,10 +478,15 @@ mod cube {
                     let (x, w) = (next(), next());
                     super::conv::launch(x, w, bias.then(&mut next), kernel, stride, padding)
                 }
-                Kernel::Norm { eps } => {
+                Kernel::Norm { eps, act } => {
                     let (x, gamma, beta) = (next(), next(), next());
-                    super::norm::launch(x, gamma, beta, eps)
+                    super::norm::launch(x, gamma, beta, eps, act)
                 }
+                Kernel::UnitNorm { has_scale } => {
+                    let x = next();
+                    super::norm::launch_unit_norm(x, has_scale.then(&mut next))
+                }
+                Kernel::Transpose01 => super::norm::launch_transpose_01(next()),
             }
         }
     }

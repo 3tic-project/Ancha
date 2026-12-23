@@ -1712,6 +1712,28 @@ mod inner {
         ff: Vec<f32>,
     }
 
+    thread_local! {
+        static TL_SCRATCH: std::cell::RefCell<BlockScratch> =
+            std::cell::RefCell::new(BlockScratch::default());
+    }
+
+    fn with_tl_scratch<R>(f: impl FnOnce(&mut BlockScratch) -> R) -> R {
+        TL_SCRATCH.with(|cell| {
+            let mut s = cell.borrow_mut();
+            let r = f(&mut s);
+            // Cap retained thread-local scratch at ~32 MiB so huge custom chunks don't linger.
+            let total_floats = s.x_norm.capacity()
+                + s.packed.capacity()
+                + s.scores.capacity()
+                + s.att.capacity()
+                + s.ff.capacity();
+            if total_floats > 8 * 1024 * 1024 {
+                *s = BlockScratch::default();
+            }
+            r
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn rope_bias_packed_scalar(
         packed: &mut [f32],
@@ -2268,26 +2290,28 @@ mod inner {
 
         let parts = host_threads.clamp(1, groups);
         if parts <= 1 {
-            let mut scratch = BlockScratch::default();
-            for x_g in x_slice.chunks_exact_mut(t_dim) {
-                run_one_group(&mut scratch, x_g);
-            }
+            with_tl_scratch(|scratch| {
+                for x_g in x_slice.chunks_exact_mut(t_dim) {
+                    run_one_group(scratch, x_g);
+                }
+            });
         } else if parts < rayon::current_num_threads() {
             let chunk_groups = groups.div_ceil(parts);
             x_slice
                 .par_chunks_mut(chunk_groups * t_dim)
                 .for_each(|chunk| {
-                    let mut scratch = BlockScratch::default();
-                    for x_g in chunk.chunks_exact_mut(t_dim) {
-                        run_one_group(&mut scratch, x_g);
-                    }
+                    with_tl_scratch(|scratch| {
+                        for x_g in chunk.chunks_exact_mut(t_dim) {
+                            run_one_group(scratch, x_g);
+                        }
+                    });
                 });
         } else {
-            x_slice
-                .par_chunks_exact_mut(t_dim)
-                .for_each_init(BlockScratch::default, |scratch, x_g| {
+            x_slice.par_chunks_exact_mut(t_dim).for_each(|x_g| {
+                with_tl_scratch(|scratch| {
                     run_one_group(scratch, x_g);
                 });
+            });
         }
 
         // Keep weight & bias tensors alive across the parallel region above.

@@ -139,17 +139,16 @@ impl<B: Backend> InstanceNorm<B> {
         self.forward_generic(x, act)
     }
     fn forward_generic(&self, x: Tensor<B, 4>, act: crate::cpu_fast::NormAct) -> Tensor<B, 4> {
-        let y = if let Some(y) =
-            crate::fused::instance_norm(&x, &self.gamma, &self.beta, self.epsilon)
+        if let Some(y) =
+            crate::fused::instance_norm_act(&x, &self.gamma, &self.beta, self.epsilon, act)
         {
-            y
-        } else {
-            let mean = x.clone().mean_dim(2).mean_dim(3);
-            let centered = x - mean;
-            let variance = centered.clone().powf_scalar(2.0).mean_dim(2).mean_dim(3);
-            centered / variance.add_scalar(self.epsilon).sqrt() * self.gamma.clone()
-                + self.beta.clone()
-        };
+            return y;
+        }
+        let mean = x.clone().mean_dim(2).mean_dim(3);
+        let centered = x - mean;
+        let variance = centered.clone().powf_scalar(2.0).mean_dim(2).mean_dim(3);
+        let y = centered / variance.add_scalar(self.epsilon).sqrt() * self.gamma.clone()
+            + self.beta.clone();
         match act {
             crate::cpu_fast::NormAct::None => y,
             crate::cpu_fast::NormAct::Silu => silu(y),
