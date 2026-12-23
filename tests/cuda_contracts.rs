@@ -472,6 +472,31 @@ fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
         assert_eq!(actual.dims(), [shape[1], shape[0], shape[2]]);
         assert!(max_abs(expected, actual) < 1e-6);
     }
+
+    // Regression for dim=512 BandSplit (revive-2 / revive-3e): materializing the permuted
+    // [t, count, width] -> [count, width, t] input avoids CubeCL's autotuned matmul bug on
+    // HighlyPermuted RHS.
+    let w_data: Vec<f32> = (0..24 * 512 * 8)
+        .map(|i| (i as f32 * 0.13).sin() * 0.5)
+        .collect();
+    let x_data: Vec<f32> = (0..301 * 24 * 8)
+        .map(|i| (i as f32 * 0.29).cos() * 0.5)
+        .collect();
+    let wf = Tensor::<Flex, 3>::from_data(TensorData::new(w_data.clone(), [24, 512, 8]), &Default::default());
+    let xf = Tensor::<Flex, 3>::from_data(TensorData::new(x_data.clone(), [301, 24, 8]), &Default::default())
+        .permute([1, 2, 0]);
+    let expected: Vec<f32> = wf.matmul(xf).into_data().to_vec().unwrap();
+    let wc = Tensor::<Cuda, 3>::from_data(TensorData::new(w_data, [24, 512, 8]), &d);
+    let xc = ancha_models::roformer::dense(
+        Tensor::<Cuda, 3>::from_data(TensorData::new(x_data, [301, 24, 8]), &d).permute([1, 2, 0]),
+    );
+    let actual: Vec<f32> = wc.matmul(xc).into_data().to_vec().unwrap();
+    let err = actual
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(err < 1e-5, "dim=512 BandSplit matmul error: {err}");
 }
 
 #[test]

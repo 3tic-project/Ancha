@@ -331,7 +331,10 @@ impl<B: Backend> Roformer<B> {
             } else {
                 unit_norm(zg)
             };
-            features.push(g.projection.forward(zg.permute([1, 2, 0])));
+            // Materialize the permuted band view before the batched GEMM: CubeCL's autotuned
+            // `matmul_double_unit_max_tile_size` produces wrong values on `HighlyPermuted` RHS
+            // at `dim = 512` (e.g. `revive-2` / `revive-3e`) on Pascal `sm_61`.
+            features.push(g.projection.forward(dense(zg.permute([1, 2, 0]))));
         }
         let x = Tensor::cat(features, 0);
         let x = match &self.reorder {
@@ -382,7 +385,7 @@ impl<B: Backend> Roformer<B> {
             Some((_, to_group)) => x.select(0, to_group.clone()),
             None => x,
         };
-        let features = x.swap_dims(1, 2);
+        let features = dense(x.swap_dims(1, 2));
         let mut stems = Vec::with_capacity(self.masks.len());
         for head in &self.masks {
             ensure!(!cancelled.load(Ordering::Relaxed), "task cancelled");
