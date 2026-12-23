@@ -23,7 +23,7 @@ impl<B: Backend> Cn<B> {
         })
     }
     fn forward(&self, x: Tensor<B, 4>, gemm: bool) -> Tensor<B, 4> {
-        silu(self.norm.forward(self.conv.forward(x, gemm)))
+        self.norm.forward_silu(self.conv.forward(x, gemm))
     }
 }
 struct Ds<B: Backend> {
@@ -47,10 +47,8 @@ impl<B: Backend> Ds<B> {
         })
     }
     fn forward(&self, x: Tensor<B, 4>, gemm: bool) -> Tensor<B, 4> {
-        silu(
-            self.norm
-                .forward(self.pw.forward(self.dw.forward(x, gemm), gemm)),
-        )
+        self.norm
+            .forward_silu(self.pw.forward(self.dw.forward(x, gemm), gemm))
     }
 }
 struct C3<B: Backend> {
@@ -193,10 +191,10 @@ impl<B: Backend> Tfc<B> {
     }
     fn forward(&self, x: Tensor<B, 4>, gemm: bool) -> Tensor<B, 4> {
         let skip = self.skip.forward(x.clone(), gemm);
-        let x = self.c1.forward(silu(self.n1.forward(x)), gemm);
-        let t = self.l1.forward(silu(self.nt1.forward(x.clone())));
-        let t = self.l2.forward(silu(self.nt2.forward(t)));
-        self.c2.forward(silu(self.n2.forward(x + t)), gemm) + skip
+        let x = self.c1.forward(self.n1.forward_silu(x), gemm);
+        let t = self.l1.forward(self.nt1.forward_silu(x.clone()));
+        let t = self.l2.forward(self.nt2.forward_silu(t));
+        self.c2.forward(self.n2.forward_silu(x + t), gemm) + skip
     }
 }
 struct Up<B: Backend> {

@@ -54,7 +54,7 @@ impl BackendKind {
             query_tile: None,
             group_tile: None,
             score_budget: 512 << 20,
-            batched_linear: self != Self::Cuda,
+            batched_linear: !matches!(self, Self::Cuda | Self::Cpu),
             host_threads: if self.is_gpu() {
                 1
             } else {

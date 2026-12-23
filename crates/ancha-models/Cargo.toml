@@ -13,13 +13,14 @@ wgpu = ["burn/wgpu", "burn/fusion"]
 cuda = ["burn/cuda", "burn/fusion", "dep:burn-cubecl", "dep:burn-fusion", "dep:burn-ir", "dep:cubecl"]
 convert = ["burn-store/pytorch"]
 onnx = ["dep:onnx-rs"]
-flex = ["dep:burn-flex", "dep:rayon"]
+flex = ["dep:burn-flex", "dep:rayon", "dep:gemm"]
 
 [dependencies]
 anyhow.workspace = true
 burn.workspace = true
 burn-flex = { version = "=0.21.0", default-features = false, features = ["std", "simd", "rayon"], optional = true }
 rayon = { version = "1.12", optional = true }
+gemm = { version = "0.19", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 safetensors = "=0.8.0"

@@ -67,6 +67,8 @@ pub fn conv2d_gemm<B: Backend>(
 pub struct InstanceNorm<B: Backend> {
     gamma: Tensor<B, 4>,
     beta: Tensor<B, 4>,
+    gamma_host: Option<Vec<f32>>,
+    beta_host: Option<Vec<f32>>,
     epsilon: f32,
 }
 impl<B: Backend> InstanceNorm<B> {
@@ -80,13 +82,20 @@ impl<B: Backend> InstanceNorm<B> {
         epsilon: f32,
         d: &B::Device,
     ) -> Result<Self> {
+        let g = w.take(&format!("{p}.weight"), &[c])?;
+        let b = w.take(&format!("{p}.bias"), &[c])?;
+        let gamma = Tensor::from_data(TensorData::new(g.clone(), [1, c, 1, 1]), d);
+        let beta = Tensor::from_data(TensorData::new(b.clone(), [1, c, 1, 1]), d);
+        let (gamma_host, beta_host) = if crate::cpu_fast::available::<B>() {
+            (Some(g), Some(b))
+        } else {
+            (None, None)
+        };
         Ok(Self {
-            gamma: w
-                .tensor::<B, 1>(&format!("{p}.weight"), [c], d)?
-                .reshape([1, c, 1, 1]),
-            beta: w
-                .tensor::<B, 1>(&format!("{p}.bias"), [c], d)?
-                .reshape([1, c, 1, 1]),
+            gamma,
+            beta,
+            gamma_host,
+            beta_host,
             epsilon,
         })
     }
@@ -95,20 +104,57 @@ impl<B: Backend> InstanceNorm<B> {
     }
     pub fn from_affine_with_epsilon(gamma: Tensor<B, 1>, beta: Tensor<B, 1>, epsilon: f32) -> Self {
         let c = gamma.dims()[0];
+        let (gamma_host, beta_host) = if crate::cpu_fast::available::<B>() {
+            (
+                gamma.to_data().to_vec::<f32>().ok(),
+                beta.to_data().to_vec::<f32>().ok(),
+            )
+        } else {
+            (None, None)
+        };
         Self {
             gamma: gamma.reshape([1, c, 1, 1]),
             beta: beta.reshape([1, c, 1, 1]),
+            gamma_host,
+            beta_host,
             epsilon,
         }
     }
     pub fn forward(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {
-        if let Some(y) = crate::fused::instance_norm(&x, &self.gamma, &self.beta, self.epsilon) {
-            return y;
+        self.forward_act(x, crate::cpu_fast::NormAct::None)
+    }
+    pub fn forward_silu(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {
+        self.forward_act(x, crate::cpu_fast::NormAct::Silu)
+    }
+    pub fn forward_gelu(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {
+        self.forward_act(x, crate::cpu_fast::NormAct::Gelu)
+    }
+    fn forward_act(&self, x: Tensor<B, 4>, act: crate::cpu_fast::NormAct) -> Tensor<B, 4> {
+        if let (Some(g), Some(b)) = (&self.gamma_host, &self.beta_host) {
+            match crate::cpu_fast::instance_norm_act_inplace(x, g, b, self.epsilon, act) {
+                Ok(y) => return y,
+                Err(orig) => return self.forward_generic(orig, act),
+            }
         }
-        let mean = x.clone().mean_dim(2).mean_dim(3);
-        let centered = x - mean;
-        let variance = centered.clone().powf_scalar(2.0).mean_dim(2).mean_dim(3);
-        centered / variance.add_scalar(self.epsilon).sqrt() * self.gamma.clone() + self.beta.clone()
+        self.forward_generic(x, act)
+    }
+    fn forward_generic(&self, x: Tensor<B, 4>, act: crate::cpu_fast::NormAct) -> Tensor<B, 4> {
+        let y = if let Some(y) =
+            crate::fused::instance_norm(&x, &self.gamma, &self.beta, self.epsilon)
+        {
+            y
+        } else {
+            let mean = x.clone().mean_dim(2).mean_dim(3);
+            let centered = x - mean;
+            let variance = centered.clone().powf_scalar(2.0).mean_dim(2).mean_dim(3);
+            centered / variance.add_scalar(self.epsilon).sqrt() * self.gamma.clone()
+                + self.beta.clone()
+        };
+        match act {
+            crate::cpu_fast::NormAct::None => y,
+            crate::cpu_fast::NormAct::Silu => silu(y),
+            crate::cpu_fast::NormAct::Gelu => burn::tensor::activation::gelu(y),
+        }
     }
     /// One reduction axis over H*W. MDX23C uses PyTorch's biased spatial variance, eps=1e-5.
     pub fn forward_flattened(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {

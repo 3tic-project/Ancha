@@ -142,6 +142,7 @@ dependencies = [
  "burn-ir",
  "burn-store",
  "cubecl",
+ "gemm",
  "onnx-rs",
  "rayon",
  "safetensors 0.8.0",

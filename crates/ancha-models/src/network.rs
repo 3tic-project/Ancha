@@ -326,7 +326,12 @@ impl<B: Backend> Roformer<B> {
                 .clone()
                 .narrow(1, g.column, g.count * g.width)
                 .reshape([t, g.count, g.width]);
-            features.push(g.projection.forward(unit_norm(zg).permute([1, 2, 0])));
+            let zg = if plan.host_fast_ops {
+                crate::cpu_fast::unit_norm(&zg, true).unwrap_or_else(|| unit_norm(zg))
+            } else {
+                unit_norm(zg)
+            };
+            features.push(g.projection.forward(zg.permute([1, 2, 0])));
         }
         let x = Tensor::cat(features, 0);
         let x = match &self.reorder {
@@ -383,12 +388,24 @@ impl<B: Backend> Roformer<B> {
             ensure!(!cancelled.load(Ordering::Relaxed), "task cancelled");
             let mut h = features.clone();
             for layer in &head.hidden {
-                h = tanh(layer.forward(h));
+                let pre = layer.forward(h);
+                h = if plan.host_fast_ops {
+                    crate::cpu_fast::tanh_inplace(pre, true).unwrap_or_else(tanh)
+                } else {
+                    tanh(pre)
+                };
             }
             let mut parts = Vec::with_capacity(self.groups.len());
             for (g, (value, gate)) in self.groups.iter().zip(&head.output) {
                 let hg = h.clone().narrow(0, g.start, g.count);
-                let mask = value.forward(hg.clone()) * sigmoid(gate.forward(hg));
+                let val_out = value.forward(hg.clone());
+                let gate_out = gate.forward(hg);
+                let mask = if plan.host_fast_ops {
+                    crate::cpu_fast::glu_mul_sigmoid(val_out, gate_out, true)
+                        .unwrap_or_else(|(v, gt)| v * sigmoid(gt))
+                } else {
+                    val_out * sigmoid(gate_out)
+                };
                 parts.push(mask.reshape([g.count * g.width / 2, 2, t]));
             }
             let mut mask = Tensor::cat(parts, 0);

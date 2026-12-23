@@ -218,8 +218,8 @@ impl<B: Backend> Preact<B> {
         })
     }
     fn forward(&self, x: Tensor<B, 4>) -> Tensor<B, 4> {
-        // Keep the reference spatial reductions; speculative layout changes are not enabled here.
-        gelu(self.norm.forward(x))
+        // Keep the reference spatial reductions; fused activation preserves identical math.
+        self.norm.forward_gelu(x)
     }
 }
 struct Block<B: Backend> {

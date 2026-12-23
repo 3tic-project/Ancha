@@ -26,6 +26,7 @@ pub fn unit_norm<B: Backend, const D: usize>(x: Tensor<B, D>) -> Tensor<B, D> {
 pub struct SourceNorm<B: Backend> {
     /// `sqrt(dim) * gamma`, precomputed once.
     scale: Tensor<B, 1>,
+    scale_host: Vec<f32>,
 }
 impl<B: Backend> SourceNorm<B> {
     pub fn load(
@@ -36,7 +37,8 @@ impl<B: Backend> SourceNorm<B> {
     ) -> Result<Self> {
         let scale = Self::scale(weights, key, dim)?;
         Ok(Self {
-            scale: Tensor::from_data(TensorData::new(scale, [dim]), device),
+            scale: Tensor::from_data(TensorData::new(scale.clone(), [dim]), device),
+            scale_host: scale,
         })
     }
     /// Host `sqrt(dim) * gamma`, for folding into the following projection.
@@ -50,6 +52,17 @@ impl<B: Backend> SourceNorm<B> {
     }
     /// sqrt(dim)*gamma*x / max(sqrt(sum(x²)), 1e-12), matching F.normalize.
     pub fn forward<const D: usize>(&self, x: Tensor<B, D>) -> Tensor<B, D> {
+        self.forward_with_parallel(x, true)
+    }
+    pub fn forward_with_parallel<const D: usize>(
+        &self,
+        x: Tensor<B, D>,
+        parallel: bool,
+    ) -> Tensor<B, D> {
+        let x = match crate::cpu_fast::source_norm_inplace(x, &self.scale_host, parallel) {
+            Ok(y) => return y,
+            Err(x) => x,
+        };
         unit_norm(x).mul(self.scale.clone().unsqueeze())
     }
 }
@@ -123,6 +136,11 @@ impl AttentionPlan {
         };
         (parts, plan)
     }
+    /// Whether inner host ops should fan out across Rayon (avoid nested parallelism inside workers).
+    #[inline]
+    pub fn inner_parallel(self) -> bool {
+        self.host_threads <= 1
+    }
     /// Effective per-worker `(group_tile, query_tile)` and bytes of one score tile.
     pub fn worker_tiles(self, groups: usize, tokens: usize, heads: usize) -> (usize, usize, usize) {
         let (parts, plan) = self.per_worker(groups);
@@ -154,28 +172,31 @@ pub struct RopeTables<B: Backend> {
     cos: Tensor<B, 2>,
     sin: Tensor<B, 2>,
     swap: Tensor<B, 1, Int>,
-    cos_half: Vec<f32>,
-    sin_half: Vec<f32>,
+    cos_dup: Vec<f32>,
+    sin_dup: Vec<f32>,
     heads: usize,
 }
 impl<B: Backend> RopeTables<B> {
     pub fn new(freqs: &[f32], tokens: usize, heads: usize, scale: f32, device: &B::Device) -> Self {
-        let width = heads * freqs.len() * 2;
         let half = freqs.len();
-        let mut cos_half = Vec::with_capacity(tokens * half);
-        let mut sin_half = Vec::with_capacity(tokens * half);
+        let head_dim = half * 2;
+        let width = heads * head_dim;
+        let mut cos_dup = Vec::with_capacity(tokens * head_dim);
+        let mut sin_dup = Vec::with_capacity(tokens * head_dim);
         let mut cos = Vec::with_capacity(tokens * width);
         let mut sin = Vec::with_capacity(tokens * width);
         for t in 0..tokens {
             for &f in freqs {
                 let (s, c) = (t as f32 * f).sin_cos();
-                cos_half.push(c * scale);
-                sin_half.push(s * scale);
+                let cs = c * scale;
+                let ss = s * scale;
+                cos_dup.extend([cs, cs]);
+                sin_dup.extend([ss, ss]);
             }
             for _ in 0..heads {
                 for i in 0..half {
-                    let c = cos_half[t * half + i];
-                    let s = sin_half[t * half + i];
+                    let c = cos_dup[t * head_dim + 2 * i];
+                    let s = sin_dup[t * head_dim + 2 * i];
                     cos.extend([c, c]);
                     sin.extend([-s, s]);
                 }
@@ -186,8 +207,8 @@ impl<B: Backend> RopeTables<B> {
             cos: Tensor::from_data(TensorData::new(cos, [1, tokens * width]), device),
             sin: Tensor::from_data(TensorData::new(sin, [1, tokens * width]), device),
             swap: Tensor::from_data(TensorData::new(swap, [width]), device),
-            cos_half,
-            sin_half,
+            cos_dup,
+            sin_dup,
             heads,
         }
     }
@@ -204,8 +225,14 @@ impl<B: Backend> RopeTables<B> {
     }
 
     /// Host-memory in-place interleaved RoPE for CPU backends (bit-exact with `apply`).
-    pub fn apply_host(&self, x: Tensor<B, 3>) -> Tensor<B, 3> {
-        let x = match crate::cpu_fast::rope_inplace(x, &self.cos_half, &self.sin_half, self.heads) {
+    pub fn apply_host(&self, x: Tensor<B, 3>, parallel: bool) -> Tensor<B, 3> {
+        let x = match crate::cpu_fast::rope_inplace(
+            x,
+            &self.cos_dup,
+            &self.sin_dup,
+            self.heads,
+            parallel,
+        ) {
             Ok(y) => return y,
             Err(x) => x,
         };
@@ -219,16 +246,14 @@ impl<B: Backend> RopeTables<B> {
                 let g_off = g * tokens * width;
                 for t in 0..tokens {
                     let t_off = g_off + t * width;
-                    let cs_off = t * half;
-                    let c_row = &self.cos_half[cs_off..cs_off + half];
-                    let s_row = &self.sin_half[cs_off..cs_off + half];
+                    let cs_off = t * head_dim;
                     for h in 0..self.heads {
                         let row = &mut slice[t_off + h * head_dim..t_off + (h + 1) * head_dim];
                         for i in 0..half {
                             let x0 = row[2 * i];
                             let x1 = row[2 * i + 1];
-                            let c = c_row[i];
-                            let s = s_row[i];
+                            let c = self.cos_dup[cs_off + 2 * i];
+                            let s = self.sin_dup[cs_off + 2 * i];
                             row[2 * i] = x0 * c - x1 * s;
                             row[2 * i + 1] = x1 * c + x0 * s;
                         }
@@ -251,6 +276,8 @@ pub struct Attention<B: Backend> {
     /// 128 columns, for one GEMM feeding [`crate::fused::gated_attention`]; only built for
     /// backends with the kernels.
     packed: Option<(Tensor<B, 2>, Tensor<B, 1>)>,
+    /// Unpadded `[dim, 3*inner + heads]` weight and host gate bias for CPU Flex single-GEMM QKV.
+    packed_cpu: Option<(Tensor<B, 2>, Vec<f32>)>,
     /// Host rotary frequencies; tables are built once per forward and axis.
     pub freqs: Vec<f32>,
     heads: usize,
@@ -297,12 +324,25 @@ impl<B: Backend> Attention<B> {
                 }
                 (Tensor::cat(weights, 1), Tensor::cat(biases, 0))
             });
+        let packed_cpu = crate::cpu_fast::available::<B>().then(|| {
+            let weight = Tensor::cat(
+                vec![
+                    q.weight.val(),
+                    k.weight.val(),
+                    v.weight.val(),
+                    gates.weight.val(),
+                ],
+                1,
+            );
+            (weight, gate_bias.clone())
+        });
         Ok(Self {
             q,
             k,
             v,
             gates,
             packed,
+            packed_cpu,
             output: w.linear(&format!("{p}.to_out.0"), inner, c.dim, false, device)?,
             freqs: w.take(&format!("{p}.rotary_embed.freqs"), &[c.head_dim / 2])?,
             heads: c.heads,
@@ -311,22 +351,63 @@ impl<B: Backend> Attention<B> {
     }
 
     fn forward(&self, x: Tensor<B, 3>, rope: &AxisRope<B>, plan: AttentionPlan) -> Tensor<B, 3> {
-        let [groups, tokens, _] = x.dims();
+        let [groups, tokens, dim] = x.dims();
         let (h, d) = (self.heads, self.head_dim);
-        let x = unit_norm(x);
+        let parallel = plan.inner_parallel();
+        let x = if plan.host_fast_ops {
+            crate::cpu_fast::unit_norm(&x, parallel).unwrap_or_else(|| unit_norm(x))
+        } else {
+            unit_norm(x)
+        };
+        if plan.host_fast_ops
+            && !plan.fused_attention
+            && !plan.batched_linear
+            && let Some((packed_w, gate_bias)) = &self.packed_cpu
+        {
+            let packed = x.reshape([groups * tokens, dim]).matmul(packed_w.clone());
+            if let Some((q_hm, k_hm, v_hm, gate_logits)) = crate::cpu_fast::unpack_rope_qkv_hm(
+                packed,
+                &rope.query.cos_dup,
+                &rope.query.sin_dup,
+                &rope.key.cos_dup,
+                &rope.key.sin_dup,
+                gate_bias,
+                groups,
+                tokens,
+                h,
+                d,
+                parallel,
+            ) {
+                let att_hm = prescaled_attention(q_hm, k_hm, v_hm, plan);
+                let out = match crate::cpu_fast::gate_and_flatten(att_hm, gate_logits, parallel) {
+                    Ok(gated) => gated,
+                    Err((att_hm, gate_logits)) => {
+                        let gates = sigmoid(gate_logits).reshape([groups, tokens, h, 1]);
+                        att_hm.swap_dims(1, 2).mul(gates).reshape([groups, tokens, h * d])
+                    }
+                };
+                return linear3(&self.output, out, plan);
+            }
+            // Fall through requires x, unreachable on Flex F32.
+            unreachable!("unpack_rope_qkv_hm failed on Flex F32");
+        }
         let split = |t: Tensor<B, 3>| t.reshape([groups, tokens, h, d]);
         let q_lin = linear3(&self.q, x.clone(), plan);
         let k_lin = linear3(&self.k, x.clone(), plan);
         let (q, k) = if plan.host_fast_ops {
-            (split(rope.query.apply_host(q_lin)), split(rope.key.apply_host(k_lin)))
+            (
+                split(rope.query.apply_host(q_lin, parallel)),
+                split(rope.key.apply_host(k_lin, parallel)),
+            )
         } else {
             (split(rope.query.apply(q_lin)), split(rope.key.apply(k_lin)))
         };
         let v = split(linear3(&self.v, x.clone(), plan));
         let out = if plan.host_fast_ops && !plan.fused_attention {
-            let att_hm = prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan);
+            let att_hm =
+                prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan);
             let gate_logits = linear3(&self.gates, x, plan);
-            match crate::cpu_fast::gate_and_flatten(att_hm, gate_logits) {
+            match crate::cpu_fast::gate_and_flatten(att_hm, gate_logits, parallel) {
                 Ok(gated) => gated,
                 Err((att_hm, gate_logits)) => {
                     let gates = sigmoid(gate_logits).reshape([groups, tokens, h, 1]);
@@ -432,7 +513,8 @@ fn prescaled_attention<B: Backend>(
             let nq = query_tile.min(tokens - i);
             let scores = qg.clone().narrow(2, i, nq).matmul(kg.clone());
             let probs = if plan.host_fast_ops {
-                crate::cpu_fast::softmax_last_inplace(scores).unwrap_or_else(|s| softmax(s, 3))
+                crate::cpu_fast::softmax_last_inplace(scores, plan.inner_parallel())
+                    .unwrap_or_else(|s| softmax(s, 3))
             } else {
                 softmax(scores, 3)
             };
@@ -494,26 +576,64 @@ impl<B: Backend> Transformer<B> {
         rope: &AxisRope<B>,
         plan: AttentionPlan,
     ) -> Tensor<B, 3> {
+        if plan.host_fast_ops
+            && !plan.fused_attention
+            && !plan.batched_linear
+            && let Some((packed_w, gate_bias)) = &self.attention.packed_cpu
+        {
+            let ff_in_b = self.ff_in.bias.as_ref().map(|b| b.val());
+            let ff_out_b = self.ff_out.bias.as_ref().map(|b| b.val());
+            let norm_scale = self.output_norm.as_ref().map(|n| n.scale_host.as_slice());
+            match crate::cpu_fast::transformer_block_fused(
+                x,
+                packed_w,
+                gate_bias,
+                &self.attention.output.weight.val(),
+                &self.ff_in.weight.val(),
+                ff_in_b.as_ref(),
+                &self.ff_out.weight.val(),
+                ff_out_b.as_ref(),
+                norm_scale,
+                &rope.query.cos_dup,
+                &rope.query.sin_dup,
+                &rope.key.cos_dup,
+                &rope.key.sin_dup,
+                self.attention.heads,
+                self.attention.head_dim,
+                plan.host_threads,
+            ) {
+                Ok(y) => return y,
+                Err(orig) => return self.forward_fallback(orig, rope, plan),
+            }
+        }
+        self.forward_fallback(x, rope, plan)
+    }
+    fn forward_fallback(
+        &self,
+        x: Tensor<B, 3>,
+        rope: &AxisRope<B>,
+        plan: AttentionPlan,
+    ) -> Tensor<B, 3> {
         let groups = x.dims()[0];
         let (parts, plan) = plan.per_worker(groups);
         if parts <= 1 {
-            return self.forward_groups(x, rope, plan);
+            return self.forward_groups(
+                x,
+                rope,
+                AttentionPlan {
+                    host_threads: 1,
+                    ..plan
+                },
+            );
         }
         // Every op is independent across groups (attention runs within one group),
         // so contiguous group slices run concurrently with identical arithmetic.
         let size = groups.div_ceil(parts);
-        let outputs = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..groups)
-                .step_by(size)
-                .map(|g| {
-                    let part = x.clone().narrow(0, g, size.min(groups - g));
-                    scope.spawn(move || self.forward_groups(part, rope, plan))
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|w| w.join().expect("transformer worker panicked"))
-                .collect::<Vec<_>>()
+        let chunks = groups.div_ceil(size);
+        let outputs = crate::cpu_fast::run_scoped(chunks, |idx| {
+            let g = idx * size;
+            let part = x.clone().narrow(0, g, size.min(groups - g));
+            self.forward_groups(part, rope, plan)
         });
         Tensor::cat(outputs, 0)
     }
@@ -529,16 +649,32 @@ impl<B: Backend> Transformer<B> {
         {
             return y;
         }
-        let x = self.attention.forward(x.clone(), rope, plan) + x;
-        let ff_pre = linear3(&self.ff_in, unit_norm(x.clone()), plan);
+        let parallel = plan.inner_parallel();
+        let att = self.attention.forward(x.clone(), rope, plan);
+        let x = if plan.host_fast_ops {
+            crate::cpu_fast::add_inplace(att, &x, parallel).unwrap_or_else(|a| a + x)
+        } else {
+            att + x
+        };
+        let ff_in_x = if plan.host_fast_ops {
+            crate::cpu_fast::unit_norm(&x, parallel).unwrap_or_else(|| unit_norm(x.clone()))
+        } else {
+            unit_norm(x.clone())
+        };
+        let ff_pre = linear3(&self.ff_in, ff_in_x, plan);
         let hidden = if plan.host_fast_ops {
-            crate::cpu_fast::gelu_inplace(ff_pre).unwrap_or_else(gelu)
+            crate::cpu_fast::gelu_inplace(ff_pre, parallel).unwrap_or_else(gelu)
         } else {
             gelu(ff_pre)
         };
-        let y = linear3(&self.ff_out, hidden, plan) + x;
+        let ff_out = linear3(&self.ff_out, hidden, plan);
+        let y = if plan.host_fast_ops {
+            crate::cpu_fast::add_inplace(ff_out, &x, parallel).unwrap_or_else(|a| a + x)
+        } else {
+            ff_out + x
+        };
         if let Some(norm) = &self.output_norm {
-            norm.forward(y)
+            norm.forward_with_parallel(y, parallel)
         } else {
             y
         }
