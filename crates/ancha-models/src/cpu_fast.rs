@@ -29,6 +29,17 @@ mod inner {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct SendMutPtr(*mut f32);
+    unsafe impl Send for SendMutPtr {}
+    unsafe impl Sync for SendMutPtr {}
+    impl SendMutPtr {
+        #[inline(always)]
+        fn as_ptr(self) -> *mut f32 {
+            self.0
+        }
+    }
+
     #[inline]
     fn from_f32_vec(v: Vec<f32>, shape: Shape) -> FlexTensor {
         FlexTensor::from_data(TensorData::new(v, shape))
@@ -393,6 +404,56 @@ mod inner {
                 }
                 while i < len {
                     *vp.add(i) *= super::fast_sigmoid_f32(*gp.add(i));
+                    i += 1;
+                }
+            }
+        }
+
+        #[target_feature(enable = "avx2,fma")]
+        pub unsafe fn glu_mul_sigmoid_into(val: &[f32], gate: &[f32], dst: &mut [f32]) {
+            unsafe {
+                let len = dst.len();
+                let vp = val.as_ptr();
+                let gp = gate.as_ptr();
+                let dp = dst.as_mut_ptr();
+                let one = _mm256_set1_ps(1.0);
+                let sign = _mm256_set1_ps(-0.0);
+                let mut i = 0;
+                while i + 8 <= len {
+                    let v = _mm256_loadu_ps(vp.add(i));
+                    let g = _mm256_loadu_ps(gp.add(i));
+                    let s = _mm256_div_ps(one, _mm256_add_ps(one, exp_ps(_mm256_xor_ps(g, sign))));
+                    _mm256_storeu_ps(dp.add(i), _mm256_mul_ps(v, s));
+                    i += 8;
+                }
+                while i < len {
+                    *dp.add(i) = *vp.add(i) * super::fast_sigmoid_f32(*gp.add(i));
+                    i += 1;
+                }
+            }
+        }
+
+        #[target_feature(enable = "avx2,fma")]
+        pub unsafe fn add_scalar_inplace(slice: &mut [f32], val: f32) {
+            unsafe {
+                let len = slice.len();
+                let ptr = slice.as_mut_ptr();
+                let vv = _mm256_set1_ps(val);
+                let mut i = 0;
+                while i + 16 <= len {
+                    _mm256_storeu_ps(ptr.add(i), _mm256_add_ps(_mm256_loadu_ps(ptr.add(i)), vv));
+                    _mm256_storeu_ps(
+                        ptr.add(i + 8),
+                        _mm256_add_ps(_mm256_loadu_ps(ptr.add(i + 8)), vv),
+                    );
+                    i += 16;
+                }
+                while i + 8 <= len {
+                    _mm256_storeu_ps(ptr.add(i), _mm256_add_ps(_mm256_loadu_ps(ptr.add(i)), vv));
+                    i += 8;
+                }
+                while i < len {
+                    *ptr.add(i) += val;
                     i += 1;
                 }
             }
@@ -2319,6 +2380,560 @@ mod inner {
         Ok(from_flex(ft))
     }
 
+    pub fn glu_halves_dim1<B: Backend>(
+        vg: Tensor<B, 3>,
+        parallel: bool,
+    ) -> Result<Tensor<B, 3>, Tensor<B, 3>> {
+        let [count, two_w, t] = vg.dims();
+        if count == 0 || two_w == 0 || !two_w.is_multiple_of(2) || t == 0 {
+            return Err(vg);
+        }
+        let width = two_w / 2;
+        let ft = into_flex(vg)?;
+        if ft.dtype() != DType::F32 {
+            return Err(from_flex(ft));
+        }
+        let ft = ensure_contiguous(ft);
+        let src: &[f32] = ft.storage();
+        let half_elems = width * t;
+        let total = count * half_elems;
+        let mut out = Vec::<f32>::with_capacity(total);
+        // SAFETY: every element of `out` is initialized below before returning.
+        unsafe { out.set_len(total) };
+        let use_avx2 = has_avx2_fma();
+        let run_band = |(b, dst_b): (usize, &mut [f32])| {
+            let base = b * 2 * half_elems;
+            let v_sl = &src[base..base + half_elems];
+            let g_sl = &src[base + half_elems..base + 2 * half_elems];
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                unsafe { avx2::glu_mul_sigmoid_into(v_sl, g_sl, dst_b) };
+                return;
+            }
+            let _ = use_avx2;
+            for ((d, &v), &g) in dst_b.iter_mut().zip(v_sl).zip(g_sl) {
+                *d = v * fast_sigmoid_f32(g);
+            }
+        };
+        if parallel && total >= 32_768 && count > 1 {
+            out.par_chunks_exact_mut(half_elems)
+                .enumerate()
+                .for_each(run_band);
+        } else {
+            out.chunks_exact_mut(half_elems)
+                .enumerate()
+                .for_each(run_band);
+        }
+        Ok(from_flex(from_f32_vec(out, Shape::from([count, width, t]))))
+    }
+
+    std::thread_local! {
+        static CONV_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[inline]
+    fn with_conv_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+        CONV_SCRATCH.with(|cell| {
+            let mut v = cell.borrow_mut();
+            if v.len() < len {
+                v.resize(len, 0.0);
+            }
+            f(&mut v[..len])
+        })
+    }
+
+    #[inline]
+    fn add_scalar_slice(slice: &mut [f32], val: f32, use_avx2: bool) {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            unsafe { avx2::add_scalar_inplace(slice, val) };
+            return;
+        }
+        let _ = use_avx2;
+        for x in slice.iter_mut() {
+            *x += val;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn im2col_strip(
+        x_b: &[f32],
+        col_buf: &mut [f32],
+        ci: usize,
+        h: usize,
+        w: usize,
+        kh: usize,
+        kw: usize,
+        sh: usize,
+        sw: usize,
+        ph: usize,
+        pw: usize,
+        oh0: usize,
+        tile_h: usize,
+        ow: usize,
+    ) {
+        let in_plane = h * w;
+        let tile_cols = tile_h * ow;
+        if sw == 1 {
+            for c in 0..ci {
+                let src_c = &x_b[c * in_plane..(c + 1) * in_plane];
+                for ky in 0..kh {
+                    for kx in 0..kw {
+                        let k_row = (c * kh + ky) * kw + kx;
+                        let dst_k = &mut col_buf[k_row * tile_cols..(k_row + 1) * tile_cols];
+                        let iw_start = kx as isize - pw as isize;
+                        let left_zeros = (-iw_start).max(0).min(ow as isize) as usize;
+                        let right_zeros = (iw_start + ow as isize - w as isize)
+                            .max(0)
+                            .min((ow - left_zeros) as isize)
+                            as usize;
+                        let copy_len = ow - left_zeros - right_zeros;
+                        let src_col0 = (iw_start + left_zeros as isize) as usize;
+                        for r in 0..tile_h {
+                            let ih = ((oh0 + r) * sh + ky) as isize - ph as isize;
+                            let dst_row = &mut dst_k[r * ow..(r + 1) * ow];
+                            if ih < 0 || ih >= h as isize {
+                                dst_row.fill(0.0);
+                            } else {
+                                if left_zeros > 0 {
+                                    dst_row[..left_zeros].fill(0.0);
+                                }
+                                if copy_len > 0 {
+                                    let s = ih as usize * w + src_col0;
+                                    dst_row[left_zeros..left_zeros + copy_len]
+                                        .copy_from_slice(&src_c[s..s + copy_len]);
+                                }
+                                if right_zeros > 0 {
+                                    dst_row[ow - right_zeros..].fill(0.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if kh == 2 && kw == 2 && sh == 2 && sw == 2 && ph == 0 && pw == 0 {
+            for c in 0..ci {
+                let src_c = &x_b[c * in_plane..(c + 1) * in_plane];
+                for ky in 0..2usize {
+                    let k0 = (c * 2 + ky) * 2;
+                    let (d0_part, d1_part) = col_buf[k0 * tile_cols..(k0 + 2) * tile_cols]
+                        .split_at_mut(tile_cols);
+                    for r in 0..tile_h {
+                        let s_row = &src_c[((oh0 + r) * 2 + ky) * w..];
+                        let d0 = &mut d0_part[r * ow..(r + 1) * ow];
+                        let d1 = &mut d1_part[r * ow..(r + 1) * ow];
+                        for col in 0..ow {
+                            d0[col] = s_row[col * 2];
+                            d1[col] = s_row[col * 2 + 1];
+                        }
+                    }
+                }
+            }
+        } else {
+            for c in 0..ci {
+                let src_c = &x_b[c * in_plane..(c + 1) * in_plane];
+                for ky in 0..kh {
+                    for kx in 0..kw {
+                        let k_row = (c * kh + ky) * kw + kx;
+                        let dst_k = &mut col_buf[k_row * tile_cols..(k_row + 1) * tile_cols];
+                        for r in 0..tile_h {
+                            let ih = ((oh0 + r) * sh + ky) as isize - ph as isize;
+                            let dst_row = &mut dst_k[r * ow..(r + 1) * ow];
+                            if ih < 0 || ih >= h as isize {
+                                dst_row.fill(0.0);
+                            } else {
+                                let s_base = ih as usize * w;
+                                for (col, dst_elem) in dst_row.iter_mut().enumerate() {
+                                    let iw = (col * sw + kx) as isize - pw as isize;
+                                    *dst_elem = if iw >= 0 && iw < w as isize {
+                                        src_c[s_base + iw as usize]
+                                    } else {
+                                        0.0
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// High-throughput NCHW `conv2d` for `Flex` (`groups == 1`, `dilation == [1, 1]`):
+    /// row-wise `memcpy` `im2col` into thread-local reusable scratch buffers + direct `gemm::gemm`
+    /// straight into the final NCHW output (zero `__memset`, zero temporary output copies) +
+    /// L1/L2-hot AVX2 bias addition.
+    pub fn conv2d<B: Backend>(
+        x: &Tensor<B, 4>,
+        weight: &Tensor<B, 4>,
+        bias: Option<&Tensor<B, 1>>,
+        stride: [usize; 2],
+        padding: [usize; 2],
+        dilation: [usize; 2],
+        groups: usize,
+    ) -> Option<Tensor<B, 4>> {
+        if groups != 1 || dilation != [1, 1] {
+            return None;
+        }
+        let [b, ci, h, w] = x.dims();
+        let [co, w_ci, kh, kw] = weight.dims();
+        let [sh, sw] = stride;
+        let [ph, pw] = padding;
+        if b == 0
+            || ci == 0
+            || co == 0
+            || ci != w_ci
+            || kh == 0
+            || kw == 0
+            || sh == 0
+            || sw == 0
+            || h + 2 * ph < kh
+            || w + 2 * pw < kw
+        {
+            return None;
+        }
+        let x_ft = as_flex_ref(x)?;
+        let w_ft = as_flex_ref(weight)?;
+        if x_ft.dtype() != DType::F32 || w_ft.dtype() != DType::F32 {
+            return None;
+        }
+        let b_ft = match bias {
+            Some(b_t) => {
+                let ft = as_flex_ref(b_t)?;
+                if ft.dtype() != DType::F32 {
+                    return None;
+                }
+                Some(ensure_contiguous(ft))
+            }
+            None => None,
+        };
+        let x_ft = ensure_contiguous(x_ft);
+        let w_ft = ensure_contiguous(w_ft);
+        let x_slice: &[f32] = x_ft.storage();
+        let w_slice: &[f32] = w_ft.storage();
+        let b_slice: Option<&[f32]> = b_ft.as_ref().map(|ft| ft.storage());
+
+        let oh = (h + 2 * ph - kh) / sh + 1;
+        let ow = (w + 2 * pw - kw) / sw + 1;
+        let in_plane = h * w;
+        let out_plane = oh * ow;
+        let k = ci * kh * kw;
+        let total_out = b * co * out_plane;
+        let mut out = Vec::<f32>::with_capacity(total_out);
+        // SAFETY: every output element is written by `gemm::gemm(..., read_dst=false)` below.
+        unsafe { out.set_len(total_out) };
+        let use_avx2 = has_avx2_fma();
+
+        // Pointwise 1×1 stride-1 pad-0: zero im2col, direct GEMM on contiguous [ci, H*W].
+        if kh == 1 && kw == 1 && sh == 1 && sw == 1 && ph == 0 && pw == 0 {
+            let w_ptr = w_slice.as_ptr();
+            for bi in 0..b {
+                let x_b = &x_slice[bi * ci * in_plane..];
+                let out_b = &mut out[bi * co * out_plane..(bi + 1) * co * out_plane];
+                unsafe {
+                    gemm::gemm(
+                        co,
+                        out_plane,
+                        ci,
+                        out_b.as_mut_ptr(),
+                        1,
+                        out_plane as isize,
+                        false,
+                        w_ptr,
+                        1,
+                        ci as isize,
+                        x_b.as_ptr(),
+                        1,
+                        out_plane as isize,
+                        0.0f32,
+                        1.0f32,
+                        false,
+                        false,
+                        false,
+                        gemm::Parallelism::Rayon(0),
+                    );
+                }
+                if let Some(bias_s) = b_slice {
+                    out_b
+                        .par_chunks_exact_mut(out_plane)
+                        .enumerate()
+                        .for_each(|(c, plane)| add_scalar_slice(plane, bias_s[c], use_avx2));
+                }
+            }
+            return Some(from_flex(from_f32_vec(
+                out,
+                Shape::from([b, co, oh, ow]),
+            )));
+        }
+
+        let threads = rayon::current_num_threads().max(1);
+        if b * oh >= threads && out_plane >= 2048 {
+            // Strip-parallel across (batch, output-row tiles): each Rayon worker keeps a single
+            // L2/L3-sized thread-local im2col buffer and runs single-threaded GEMM directly into
+            // its disjoint NCHW row strip.
+            let target_cols = 1024usize;
+            let max_tile_h = (b * oh / (threads * 2)).max(1);
+            let tile_h = (target_cols / ow.max(1)).clamp(1, max_tile_h).min(oh);
+            let mut strips = Vec::new();
+            for bi in 0..b {
+                let mut oh0 = 0;
+                while oh0 < oh {
+                    let th = tile_h.min(oh - oh0);
+                    strips.push((bi, oh0, th));
+                    oh0 += th;
+                }
+            }
+            let w_ptr = SendConstPtr(w_slice.as_ptr());
+            let out_ptr = SendMutPtr(out.as_mut_ptr());
+            strips.into_par_iter().for_each(|(bi, oh0, th)| {
+                let tile_cols = th * ow;
+                let x_b = &x_slice[bi * ci * in_plane..(bi + 1) * ci * in_plane];
+                with_conv_scratch(k * tile_cols, |col_buf| {
+                    im2col_strip(
+                        x_b, col_buf, ci, h, w, kh, kw, sh, sw, ph, pw, oh0, th, ow,
+                    );
+                    let dst_base =
+                        unsafe { out_ptr.as_ptr().add(bi * co * out_plane + oh0 * ow) };
+                    unsafe {
+                        gemm::gemm(
+                            co,
+                            tile_cols,
+                            k,
+                            dst_base,
+                            1,
+                            out_plane as isize,
+                            false,
+                            w_ptr.as_ptr(),
+                            1,
+                            k as isize,
+                            col_buf.as_ptr(),
+                            1,
+                            tile_cols as isize,
+                            0.0f32,
+                            1.0f32,
+                            false,
+                            false,
+                            false,
+                            gemm::Parallelism::None,
+                        );
+                    }
+                    if let Some(bias_s) = b_slice {
+                        for (c, &bv) in bias_s.iter().enumerate() {
+                            let strip = unsafe {
+                                std::slice::from_raw_parts_mut(
+                                    dst_base.add(c * out_plane),
+                                    tile_cols,
+                                )
+                            };
+                            add_scalar_slice(strip, bv, use_avx2);
+                        }
+                    }
+                });
+            });
+        } else {
+            // Small spatial planes (deep U-Net / bottleneck layers): build full im2col in parallel
+            // across input channels and run parallel GEMM across all cores.
+            let col_len = k * out_plane;
+            let mut col_buf = Vec::<f32>::with_capacity(col_len);
+            // SAFETY: every channel chunk of `col_buf` is fully written below.
+            unsafe { col_buf.set_len(col_len) };
+            let kh_kw = kh * kw;
+            let chan_col_stride = kh_kw * out_plane;
+            let w_ptr = w_slice.as_ptr();
+            for bi in 0..b {
+                let x_b = &x_slice[bi * ci * in_plane..(bi + 1) * ci * in_plane];
+                col_buf
+                    .par_chunks_exact_mut(chan_col_stride)
+                    .enumerate()
+                    .for_each(|(c, dst_c)| {
+                        im2col_strip(
+                            &x_b[c * in_plane..(c + 1) * in_plane],
+                            dst_c,
+                            1,
+                            h,
+                            w,
+                            kh,
+                            kw,
+                            sh,
+                            sw,
+                            ph,
+                            pw,
+                            0,
+                            oh,
+                            ow,
+                        );
+                    });
+                let out_b = &mut out[bi * co * out_plane..(bi + 1) * co * out_plane];
+                unsafe {
+                    gemm::gemm(
+                        co,
+                        out_plane,
+                        k,
+                        out_b.as_mut_ptr(),
+                        1,
+                        out_plane as isize,
+                        false,
+                        w_ptr,
+                        1,
+                        k as isize,
+                        col_buf.as_ptr(),
+                        1,
+                        out_plane as isize,
+                        0.0f32,
+                        1.0f32,
+                        false,
+                        false,
+                        false,
+                        gemm::Parallelism::Rayon(0),
+                    );
+                }
+                if let Some(bias_s) = b_slice {
+                    out_b
+                        .par_chunks_exact_mut(out_plane)
+                        .enumerate()
+                        .for_each(|(c, plane)| add_scalar_slice(plane, bias_s[c], use_avx2));
+                }
+            }
+        }
+        Some(from_flex(from_f32_vec(
+            out,
+            Shape::from([b, co, oh, ow]),
+        )))
+    }
+
+    /// Fast NCHW `conv_transpose2d` for `Flex` when `kernel == stride == [2, 2]`, `pad == 0`,
+    /// `pad_out == 0`, `dilation == 1`, `groups == 1`.
+    pub fn conv_transpose2d_k2s2<B: Backend>(
+        x: &Tensor<B, 4>,
+        weight: &Tensor<B, 4>,
+        bias: Option<&Tensor<B, 1>>,
+    ) -> Option<Tensor<B, 4>> {
+        let [b, ci, h, w] = x.dims();
+        let [w_ci, co, kh, kw] = weight.dims();
+        if b == 0 || ci == 0 || co == 0 || ci != w_ci || kh != 2 || kw != 2 || h == 0 || w == 0 {
+            return None;
+        }
+        let x_ft = as_flex_ref(x)?;
+        let w_ft = as_flex_ref(weight)?;
+        if x_ft.dtype() != DType::F32 || w_ft.dtype() != DType::F32 {
+            return None;
+        }
+        let b_ft = match bias {
+            Some(b_t) => {
+                let ft = as_flex_ref(b_t)?;
+                if ft.dtype() != DType::F32 {
+                    return None;
+                }
+                Some(ensure_contiguous(ft))
+            }
+            None => None,
+        };
+        let x_ft = ensure_contiguous(x_ft);
+        let w_ft = ensure_contiguous(w_ft);
+        let x_slice: &[f32] = x_ft.storage();
+        let w_slice: &[f32] = w_ft.storage();
+        let b_slice: Option<&[f32]> = b_ft.as_ref().map(|ft| ft.storage());
+
+        // Repack small weight [ci, co, 2, 2] -> [co * 4, ci] so each output 2×2 tap is a row.
+        let m = co * 4;
+        let mut wt = vec![0.0f32; m * ci];
+        for i in 0..ci {
+            for c in 0..co {
+                let s = (i * co + c) * 4;
+                for t in 0..4 {
+                    wt[(c * 4 + t) * ci + i] = w_slice[s + t];
+                }
+            }
+        }
+
+        let in_plane = h * w;
+        let oh = h * 2;
+        let ow = w * 2;
+        let out_plane = oh * ow;
+        let total_out = b * co * out_plane;
+        let mut out = Vec::<f32>::with_capacity(total_out);
+        // SAFETY: every output pixel is written by the 2×2 scatter below.
+        unsafe { out.set_len(total_out) };
+
+        let threads = rayon::current_num_threads().max(1);
+        let target_pos = 1024usize;
+        let max_tile_h = (b * h / (threads * 2)).max(1);
+        let tile_h = (target_pos / w.max(1)).clamp(1, max_tile_h).min(h);
+        let mut strips = Vec::new();
+        for bi in 0..b {
+            let mut ih0 = 0;
+            while ih0 < h {
+                let th = tile_h.min(h - ih0);
+                strips.push((bi, ih0, th));
+                ih0 += th;
+            }
+        }
+
+        let wt_ptr = SendConstPtr(wt.as_ptr());
+        let out_ptr = SendMutPtr(out.as_mut_ptr());
+        strips.into_par_iter().for_each(|(bi, ih0, th)| {
+            let tile_pos = th * w;
+            let x_strip = unsafe { x_slice.as_ptr().add(bi * ci * in_plane + ih0 * w) };
+            with_conv_scratch(m * tile_pos, |tmp| {
+                unsafe {
+                    gemm::gemm(
+                        m,
+                        tile_pos,
+                        ci,
+                        tmp.as_mut_ptr(),
+                        1,
+                        tile_pos as isize,
+                        false,
+                        wt_ptr.as_ptr(),
+                        1,
+                        ci as isize,
+                        x_strip,
+                        1,
+                        in_plane as isize,
+                        0.0f32,
+                        1.0f32,
+                        false,
+                        false,
+                        false,
+                        gemm::Parallelism::None,
+                    );
+                }
+                for c in 0..co {
+                    let bv = b_slice.map_or(0.0, |bs| bs[c]);
+                    let t00 = &tmp[(c * 4) * tile_pos..(c * 4 + 1) * tile_pos];
+                    let t01 = &tmp[(c * 4 + 1) * tile_pos..(c * 4 + 2) * tile_pos];
+                    let t10 = &tmp[(c * 4 + 2) * tile_pos..(c * 4 + 3) * tile_pos];
+                    let t11 = &tmp[(c * 4 + 3) * tile_pos..(c * 4 + 4) * tile_pos];
+                    let c_base = unsafe { out_ptr.as_ptr().add((bi * co + c) * out_plane) };
+                    for r in 0..th {
+                        let r_off = r * w;
+                        let dst_even = unsafe {
+                            std::slice::from_raw_parts_mut(c_base.add(((ih0 + r) * 2) * ow), ow)
+                        };
+                        let dst_odd = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                c_base.add(((ih0 + r) * 2 + 1) * ow),
+                                ow,
+                            )
+                        };
+                        for col in 0..w {
+                            let idx = r_off + col;
+                            dst_even[col * 2] = t00[idx] + bv;
+                            dst_even[col * 2 + 1] = t01[idx] + bv;
+                            dst_odd[col * 2] = t10[idx] + bv;
+                            dst_odd[col * 2 + 1] = t11[idx] + bv;
+                        }
+                    }
+                }
+            });
+        });
+
+        Some(from_flex(from_f32_vec(
+            out,
+            Shape::from([b, co, oh, ow]),
+        )))
+    }
+
     pub fn run_scoped<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
         let f = &f;
         (0..count).into_par_iter().map(move |i| f(i)).collect()
@@ -2426,6 +3041,57 @@ pub fn glu_mul_sigmoid<B: Backend, const D: usize>(
     {
         let _ = parallel;
         Err((val, gate))
+    }
+}
+
+pub fn glu_halves_dim1<B: Backend>(
+    vg: Tensor<B, 3>,
+    parallel: bool,
+) -> Result<Tensor<B, 3>, Tensor<B, 3>> {
+    #[cfg(feature = "flex")]
+    {
+        inner::glu_halves_dim1(vg, parallel)
+    }
+    #[cfg(not(feature = "flex"))]
+    {
+        let _ = parallel;
+        Err(vg)
+    }
+}
+
+pub fn conv2d<B: Backend>(
+    x: &Tensor<B, 4>,
+    weight: &Tensor<B, 4>,
+    bias: Option<&Tensor<B, 1>>,
+    stride: [usize; 2],
+    padding: [usize; 2],
+    dilation: [usize; 2],
+    groups: usize,
+) -> Option<Tensor<B, 4>> {
+    #[cfg(feature = "flex")]
+    {
+        inner::conv2d(x, weight, bias, stride, padding, dilation, groups)
+    }
+    #[cfg(not(feature = "flex"))]
+    {
+        let _ = (x, weight, bias, stride, padding, dilation, groups);
+        None
+    }
+}
+
+pub fn conv_transpose2d_k2s2<B: Backend>(
+    x: &Tensor<B, 4>,
+    weight: &Tensor<B, 4>,
+    bias: Option<&Tensor<B, 1>>,
+) -> Option<Tensor<B, 4>> {
+    #[cfg(feature = "flex")]
+    {
+        inner::conv_transpose2d_k2s2(x, weight, bias)
+    }
+    #[cfg(not(feature = "flex"))]
+    {
+        let _ = (x, weight, bias);
+        None
     }
 }
 
@@ -2616,5 +3282,118 @@ pub fn run_scoped<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T
                 .map(|h| h.join().expect("worker panicked"))
                 .collect()
         })
+    }
+}
+
+#[cfg(all(test, feature = "flex"))]
+mod tests {
+    use super::*;
+    use burn::tensor::{
+        TensorData,
+        activation::sigmoid,
+        module::{conv_transpose2d as ref_conv_transpose2d, conv2d as ref_conv2d},
+        ops::{ConvOptions, ConvTransposeOptions},
+    };
+    use burn_flex::Flex;
+
+    fn wave<const D: usize>(shape: [usize; D], seed: f32) -> Tensor<Flex, D> {
+        let n: usize = shape.iter().product();
+        let data: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 0.37 + seed).sin() * 1.1).tanh())
+            .collect();
+        Tensor::from_data(TensorData::new(data, shape), &Default::default())
+    }
+
+    fn max_abs<const D: usize>(a: Tensor<Flex, D>, b: Tensor<Flex, D>) -> f32 {
+        let av: Vec<f32> = a.into_data().to_vec().unwrap();
+        let bv: Vec<f32> = b.into_data().to_vec().unwrap();
+        assert_eq!(av.len(), bv.len());
+        av.iter()
+            .zip(&bv)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0f32, f32::max)
+    }
+
+    #[test]
+    fn cpu_fast_conv2d_matches_burn_flex_across_geometries() {
+        for (b, ci, co, k, s, p, h, w, has_bias) in [
+            (1, 8, 12, 1, 1, 0, 9, 13, false),
+            (2, 16, 24, 1, 1, 0, 64, 40, true),
+            (1, 12, 16, 3, 1, 1, 7, 11, true),
+            (1, 16, 24, 3, 1, 1, 80, 40, true),
+            (2, 8, 16, 3, 1, 1, 48, 48, false),
+            (1, 12, 24, 2, 2, 0, 64, 48, true),
+            (2, 8, 12, 2, 2, 0, 10, 14, false),
+            (1, 6, 8, 3, 2, 1, 17, 19, true),
+        ] {
+            let x = wave([b, ci, h, w], 0.3);
+            let weight = wave([co, ci, k, k], 1.7).mul_scalar(0.2);
+            let bias = wave([co], 2.5);
+            let expected = ref_conv2d(
+                x.clone(),
+                weight.clone(),
+                has_bias.then(|| bias.clone()),
+                ConvOptions::new([s, s], [p, p], [1, 1], 1),
+            );
+            let actual = conv2d(
+                &x,
+                &weight,
+                has_bias.then_some(&bias),
+                [s, s],
+                [p, p],
+                [1, 1],
+                1,
+            )
+            .expect("cpu_fast::conv2d");
+            assert_eq!(actual.dims(), expected.dims());
+            let err = max_abs(expected, actual);
+            assert!(
+                err < 1e-5,
+                "cpu_fast::conv2d [{b},{ci},{h},{w}]->co={co} k={k} s={s} p={p} bias={has_bias}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_fast_conv_transpose2d_k2s2_matches_burn_flex() {
+        for (b, ci, co, h, w, has_bias) in [
+            (1, 8, 6, 5, 7, false),
+            (1, 16, 12, 48, 32, true),
+            (2, 12, 8, 16, 24, true),
+        ] {
+            let x = wave([b, ci, h, w], 0.4);
+            let weight = wave([ci, co, 2, 2], 1.9).mul_scalar(0.2);
+            let bias = wave([co], 3.1);
+            let expected = ref_conv_transpose2d(
+                x.clone(),
+                weight.clone(),
+                has_bias.then(|| bias.clone()),
+                ConvTransposeOptions::new([2, 2], [0, 0], [0, 0], [1, 1], 1),
+            );
+            let actual = conv_transpose2d_k2s2(&x, &weight, has_bias.then_some(&bias))
+                .expect("cpu_fast::conv_transpose2d_k2s2");
+            assert_eq!(actual.dims(), expected.dims());
+            let err = max_abs(expected, actual);
+            assert!(
+                err < 1e-5,
+                "cpu_fast::conv_transpose2d_k2s2 [{b},{ci},{h},{w}]->co={co} bias={has_bias}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_fast_glu_halves_dim1_matches_burn_flex() {
+        for (count, width, t) in [(1, 12, 37), (14, 24, 101), (6, 48, 64)] {
+            let vg = wave([count, 2 * width, t], 0.9).mul_scalar(2.5);
+            let expected =
+                vg.clone().narrow(1, 0, width) * sigmoid(vg.clone().narrow(1, width, width));
+            let actual = glu_halves_dim1(vg, true).expect("cpu_fast::glu_halves_dim1");
+            assert_eq!(actual.dims(), expected.dims());
+            let err = max_abs(expected, actual);
+            assert!(
+                err < 1e-5,
+                "cpu_fast::glu_halves_dim1 [{count},{width},{t}]: {err}"
+            );
+        }
     }
 }

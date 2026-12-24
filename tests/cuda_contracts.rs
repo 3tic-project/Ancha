@@ -500,6 +500,70 @@ fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
 }
 
 #[test]
+fn cuda_batched_gemm_matches_burn_matmul_and_tanh() {
+    let d = device();
+    // Covers rows=1 (m<=16), rows=2 (m<=32), rows=4 (m<=64), rows=8 (m>64), arbitrary N
+    // including non-multiple-of-4 (301, 13, 1) and non-multiple-of-128 (132), with/without
+    // bias and fused tanh epilogue, checked against independent Flex CPU math.
+    for (batch, m, k, n, has_bias, apply_tanh) in [
+        (3, 12, 16, 13, true, false),
+        (4, 24, 32, 128, false, true),
+        (5, 48, 64, 132, true, false),
+        (2, 96, 128, 257, true, true),
+        (6, 192, 384, 301, true, true),
+        (2, 512, 8, 1, true, false),
+        (3, 1536, 384, 131, true, true),
+    ] {
+        let w_data: Vec<f32> = (0..batch * m * k)
+            .map(|i| ((i as f32 * 0.731 + 0.2).sin() * 1.7).tanh() * 0.08)
+            .collect();
+        let x_data: Vec<f32> = (0..batch * k * n)
+            .map(|i| ((i as f32 * 0.731 + 1.3).sin() * 1.7).tanh())
+            .collect();
+        let b_data: Vec<f32> = (0..batch * m)
+            .map(|i| ((i as f32 * 0.731 + 2.7).sin() * 1.7).tanh())
+            .collect();
+        let wf = Tensor::<Flex, 3>::from_data(
+            TensorData::new(w_data.clone(), [batch, m, k]),
+            &Default::default(),
+        );
+        let xf = Tensor::<Flex, 3>::from_data(
+            TensorData::new(x_data.clone(), [batch, k, n]),
+            &Default::default(),
+        );
+        let bf = Tensor::<Flex, 3>::from_data(
+            TensorData::new(b_data.clone(), [batch, m, 1]),
+            &Default::default(),
+        );
+        let mut exp_t = wf.matmul(xf);
+        if has_bias {
+            exp_t = exp_t + bf;
+        }
+        if apply_tanh {
+            exp_t = burn::tensor::activation::tanh(exp_t);
+        }
+        let expected: Vec<f32> = exp_t.into_data().to_vec().unwrap();
+
+        let wc = Tensor::<Cuda, 3>::from_data(TensorData::new(w_data, [batch, m, k]), &d);
+        let xc = Tensor::<Cuda, 3>::from_data(TensorData::new(x_data, [batch, k, n]), &d);
+        let bc = Tensor::<Cuda, 3>::from_data(TensorData::new(b_data, [batch, m, 1]), &d);
+        let actual_t = fused::batched_linear(&wc, &xc, has_bias.then_some(&bc), apply_tanh)
+            .expect("batched GEMM");
+        assert_eq!(actual_t.dims(), [batch, m, n]);
+        let actual: Vec<f32> = actual_t.into_data().to_vec().unwrap();
+        let err = actual
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            err < 1e-5,
+            "batched GEMM [{batch},{m},{k}]·[{batch},{k},{n}] bias={has_bias} tanh={apply_tanh}: {err}"
+        );
+    }
+}
+
+#[test]
 fn cuda_custom_kernels_match_flex_cpu_on_a_full_model() {
     for family in [Family::BsRoformer, Family::MelBandRoformer] {
         let temp = tempfile::tempdir().unwrap();

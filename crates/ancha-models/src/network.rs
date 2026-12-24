@@ -30,7 +30,21 @@ impl<B: Backend> BandAffine<B> {
         }
     }
     fn forward(&self, x: Tensor<B, 3>) -> Tensor<B, 3> {
+        if let Some(y) = crate::fused::batched_linear(&self.weight, &x, Some(&self.bias), false) {
+            return y;
+        }
         self.weight.clone().matmul(x) + self.bias.clone()
+    }
+    fn forward_tanh(&self, x: Tensor<B, 3>, host_fast_ops: bool) -> Tensor<B, 3> {
+        if let Some(y) = crate::fused::batched_linear(&self.weight, &x, Some(&self.bias), true) {
+            return y;
+        }
+        let pre = self.weight.clone().matmul(x) + self.bias.clone();
+        if host_fast_ops {
+            crate::cpu_fast::tanh_inplace(pre, true).unwrap_or_else(tanh)
+        } else {
+            tanh(pre)
+        }
     }
 }
 
@@ -48,8 +62,8 @@ struct BandGroup<B: Backend> {
 }
 struct MaskHead<B: Backend> {
     hidden: Vec<BandAffine<B>>,
-    /// Per width group: GLU value and gate halves of the last projection.
-    output: Vec<(BandAffine<B>, BandAffine<B>)>,
+    /// Per width group: combined `[value; gate]` projection of shape `[count, 2*width, input]`.
+    output: Vec<BandAffine<B>>,
 }
 struct Axis<B: Backend> {
     time: Transformer<B>,
@@ -191,21 +205,19 @@ impl<B: Backend> Roformer<B> {
             let mut output = Vec::new();
             for (width, bands) in &width_groups {
                 let (width, count) = (*width, bands.len());
-                let (mut vw, mut vb, mut gw, mut gb) = (vec![], vec![], vec![], vec![]);
+                let mut weight = Vec::with_capacity(count * 2 * width * input);
+                let mut bias = Vec::with_capacity(count * 2 * width);
                 for &band in bands {
-                    let weight =
-                        w.take(&format!("{}.weight", key(band, last)), &[2 * width, input])?;
-                    let bias = w.take(&format!("{}.bias", key(band, last)), &[2 * width])?;
-                    let (value, gate) = weight.split_at(width * input);
-                    vw.extend_from_slice(value);
-                    gw.extend_from_slice(gate);
-                    vb.extend_from_slice(&bias[..width]);
-                    gb.extend_from_slice(&bias[width..]);
+                    weight.extend(
+                        w.take(&format!("{}.weight", key(band, last)), &[2 * width, input])?,
+                    );
+                    bias.extend(w.take(&format!("{}.bias", key(band, last)), &[2 * width])?);
                 }
-                let shape = [count, width, input];
-                output.push((
-                    BandAffine::new(vw, vb, shape, device),
-                    BandAffine::new(gw, gb, shape, device),
+                output.push(BandAffine::new(
+                    weight,
+                    bias,
+                    [count, 2 * width, input],
+                    device,
                 ));
             }
             masks.push(MaskHead { hidden, output });
@@ -386,32 +398,47 @@ impl<B: Backend> Roformer<B> {
             None => x,
         };
         let features = dense(x.swap_dims(1, 2));
+        // On CUDA, pad the frame axis once to a multiple of 4 so every MaskHead hidden and output
+        // batched GEMM streams 128-bit vectors with zero per-layer padding copies.
+        let (features, t_eff) = if crate::fused::available::<B>() && !t.is_multiple_of(4) {
+            let pad = 4 - t % 4;
+            (
+                Tensor::cat(
+                    vec![
+                        features,
+                        Tensor::<B, 3>::zeros([nb, self.config.dim, pad], &device),
+                    ],
+                    2,
+                ),
+                t + pad,
+            )
+        } else {
+            (features, t)
+        };
         let mut stems = Vec::with_capacity(self.masks.len());
         for head in &self.masks {
             ensure!(!cancelled.load(Ordering::Relaxed), "task cancelled");
             let mut h = features.clone();
             for layer in &head.hidden {
-                let pre = layer.forward(h);
-                h = if plan.host_fast_ops {
-                    crate::cpu_fast::tanh_inplace(pre, true).unwrap_or_else(tanh)
-                } else {
-                    tanh(pre)
-                };
+                h = layer.forward_tanh(h, plan.host_fast_ops);
             }
             let mut parts = Vec::with_capacity(self.groups.len());
-            for (g, (value, gate)) in self.groups.iter().zip(&head.output) {
+            for (g, out_proj) in self.groups.iter().zip(&head.output) {
                 let hg = h.clone().narrow(0, g.start, g.count);
-                let val_out = value.forward(hg.clone());
-                let gate_out = gate.forward(hg);
+                let vg = out_proj.forward(hg);
                 let mask = if plan.host_fast_ops {
-                    crate::cpu_fast::glu_mul_sigmoid(val_out, gate_out, true)
-                        .unwrap_or_else(|(v, gt)| v * sigmoid(gt))
+                    crate::cpu_fast::glu_halves_dim1(vg, true).unwrap_or_else(|vg| {
+                        vg.clone().narrow(1, 0, g.width) * sigmoid(vg.narrow(1, g.width, g.width))
+                    })
                 } else {
-                    val_out * sigmoid(gate_out)
+                    vg.clone().narrow(1, 0, g.width) * sigmoid(vg.narrow(1, g.width, g.width))
                 };
-                parts.push(mask.reshape([g.count * g.width / 2, 2, t]));
+                parts.push(mask.reshape([g.count * g.width / 2, 2, t_eff]));
             }
             let mut mask = Tensor::cat(parts, 0);
+            if t_eff != t {
+                mask = mask.narrow(2, 0, t);
+            }
             if let Some(spatial) = &spatial {
                 mask = mask + spatial.clone();
             }

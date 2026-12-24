@@ -219,25 +219,37 @@ impl<B: Backend> Conv<B> {
         })
     }
     pub(crate) fn forward(&self, x: Tensor<B, 4>, gemm: bool) -> Tensor<B, 4> {
-        let gemm = (gemm && self.groups == 1)
-            .then(|| {
-                conv2d_gemm(
-                    x.clone(),
-                    self.weight.clone(),
-                    None,
-                    self.stride,
-                    self.padding,
-                )
-            })
-            .flatten();
-        gemm.unwrap_or_else(|| {
-            conv2d(
-                x,
+        if gemm
+            && self.groups == 1
+            && let Some(y) = conv2d_gemm(
+                x.clone(),
                 self.weight.clone(),
                 None,
-                ConvOptions::new(self.stride, self.padding, [1, 1], self.groups),
+                self.stride,
+                self.padding,
             )
-        })
+        {
+            return y;
+        }
+        if !gemm
+            && let Some(y) = crate::cpu_fast::conv2d(
+                &x,
+                &self.weight,
+                None,
+                self.stride,
+                self.padding,
+                [1, 1],
+                self.groups,
+            )
+        {
+            return y;
+        }
+        conv2d(
+            x,
+            self.weight.clone(),
+            None,
+            ConvOptions::new(self.stride, self.padding, [1, 1], self.groups),
+        )
     }
 }
 

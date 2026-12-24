@@ -176,6 +176,65 @@ pub fn linear<B: Backend>(
     }
 }
 
+/// 3D batched linear `weight [B, M, K] · x [B, K, N] + bias [B, M, 1]` with optional `tanh`
+/// epilogue on CUDA. Requires `K % 8 == 0`; when `N % 4 != 0`, pads the last axis to a multiple
+/// of 4 and narrows the output back to `N`.
+pub fn batched_linear<B: Backend>(
+    weight: &Tensor<B, 3>,
+    x: &Tensor<B, 3>,
+    bias: Option<&Tensor<B, 3>>,
+    apply_tanh: bool,
+) -> Option<Tensor<B, 3>> {
+    let [batch, m, k] = weight.dims();
+    let [xb, xk, n] = x.dims();
+    if batch == 0
+        || m == 0
+        || k == 0
+        || n == 0
+        || xb != batch
+        || xk != k
+        || !k.is_multiple_of(8)
+        || bias.is_some_and(|b| b.dims() != [batch, m, 1])
+    {
+        return None;
+    }
+    #[cfg(feature = "cuda")]
+    {
+        if !available::<B>() {
+            return None;
+        }
+        let pad = (4 - n % 4) % 4;
+        let padded;
+        let x_in = if pad == 0 {
+            x
+        } else {
+            let device = x.device();
+            padded = Tensor::cat(
+                vec![x.clone(), Tensor::<B, 3>::zeros([batch, k, pad], &device)],
+                2,
+            );
+            &padded
+        };
+        let mut inputs = vec![weight, x_in];
+        inputs.extend(bias);
+        let kernel = cube::Kernel::BatchedLinear {
+            has_bias: bias.is_some(),
+            apply_tanh,
+        };
+        let out: Tensor<B, 3> = cube::dispatch(kernel, &inputs)?;
+        if pad == 0 {
+            Some(out)
+        } else {
+            Some(out.narrow(2, 0, n))
+        }
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = apply_tanh;
+        None
+    }
+}
+
 /// `conv2d(x, weight, bias)` for NCHW `x`, `weight [o, c, kh, kw]`, `groups == 1` and no
 /// dilation, gathering patches while loading instead of materializing them; `None` unless
 /// `c·kh·kw % 8 == 0`.
@@ -375,6 +434,11 @@ mod cube {
             residual: bool,
             rotary: Option<(usize, usize)>,
         },
+        /// `[weight [B, M, K], x [B, K, N], bias [B, M, 1]?]` → `[B, M, N]`.
+        BatchedLinear {
+            has_bias: bool,
+            apply_tanh: bool,
+        },
         /// `[x, weight [o, depth, 1, 1], bias [o, 1, 1, 1]?]` → `[b, o, oh, ow]`.
         Conv {
             kernel: [usize; 2],
@@ -395,6 +459,7 @@ mod cube {
                 Self::Attention { .. } => "ancha_flash_attention",
                 Self::GatedAttention { .. } => "ancha_gated_attention",
                 Self::Linear { .. } => "ancha_gemm",
+                Self::BatchedLinear { .. } => "ancha_batched_gemm",
                 Self::Conv { .. } => "ancha_conv2d",
                 Self::Norm { .. } => "ancha_instance_norm",
                 Self::UnitNorm { .. } => "ancha_unit_norm",
@@ -407,6 +472,7 @@ mod cube {
                     [inputs[0][0], inputs[0][1], heads, super::ATTENTION_HEAD_DIM].into()
                 }
                 Self::Linear { .. } => [inputs[0][0], inputs[1][1]].into(),
+                Self::BatchedLinear { .. } => [inputs[0][0], inputs[0][1], inputs[1][2]].into(),
                 Self::Conv {
                     kernel,
                     stride,
@@ -468,6 +534,13 @@ mod cube {
                         rotary: rotary.map(|(tokens, width)| (next(), tokens, width)),
                     };
                     super::gemm::launch(x, w, operands)
+                }
+                Kernel::BatchedLinear {
+                    has_bias,
+                    apply_tanh,
+                } => {
+                    let (w, x) = (next(), next());
+                    super::gemm::launch_batched(w, x, has_bias.then(&mut next), apply_tanh)
                 }
                 Kernel::Conv {
                     kernel,

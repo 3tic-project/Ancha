@@ -11,5 +11,6 @@ pub mod mdx23c;
 pub mod network;
 pub mod presets;
 pub mod roformer;
+mod sha256_fast;
 pub mod spatial;
 pub mod weights;

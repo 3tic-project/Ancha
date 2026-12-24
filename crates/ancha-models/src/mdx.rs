@@ -1,6 +1,9 @@
 //! Strict classic MDX ONNX executor. Runs supported graphs directly in Burn;
 //! neither ONNX Runtime nor Python is linked into the application.
-use crate::{spatial::conv2d_gemm, weights::sha256_file};
+use crate::{
+    spatial::{conv_transpose2d_gemm, conv2d_gemm},
+    weights::{sha256_bytes, sha256_file},
+};
 use anyhow::{Context, Result, bail, ensure};
 use burn::tensor::{
     Tensor, TensorData,
@@ -537,31 +540,59 @@ impl<B: Backend> Graph<B> {
                         None
                     };
                     if *transpose {
-                        conv_transpose2d(
-                            v[0].clone(),
-                            v[1].clone(),
-                            bias,
-                            ConvTransposeOptions::new(
-                                *stride,
-                                *padding,
-                                *padding_out,
-                                *dilation,
-                                *groups,
-                            ),
-                        )
-                    } else {
-                        let gemm = (conv_gemm && *groups == 1 && *dilation == [1, 1])
-                            .then(|| {
-                                conv2d_gemm(
-                                    v[0].clone(),
-                                    v[1].clone(),
-                                    bias.clone(),
+                        let [_, co, kh, kw] = v[1].dims();
+                        let disjoint = *groups == 1
+                            && *dilation == [1, 1]
+                            && *padding == [0, 0]
+                            && *padding_out == [0, 0]
+                            && [kh, kw] == *stride;
+                        let fast = if conv_gemm && disjoint {
+                            conv_transpose2d_gemm(v[0].clone(), v[1].clone()).map(|y| match &bias {
+                                Some(b) => y + b.clone().reshape([1, co, 1, 1]),
+                                None => y,
+                            })
+                        } else if !conv_gemm && disjoint && [kh, kw] == [2, 2] {
+                            crate::cpu_fast::conv_transpose2d_k2s2(&v[0], &v[1], bias.as_ref())
+                        } else {
+                            None
+                        };
+                        fast.unwrap_or_else(|| {
+                            conv_transpose2d(
+                                v[0].clone(),
+                                v[1].clone(),
+                                bias,
+                                ConvTransposeOptions::new(
                                     *stride,
                                     *padding,
-                                )
-                            })
-                            .flatten();
-                        gemm.unwrap_or_else(|| {
+                                    *padding_out,
+                                    *dilation,
+                                    *groups,
+                                ),
+                            )
+                        })
+                    } else {
+                        let fast = if conv_gemm && *groups == 1 && *dilation == [1, 1] {
+                            conv2d_gemm(
+                                v[0].clone(),
+                                v[1].clone(),
+                                bias.clone(),
+                                *stride,
+                                *padding,
+                            )
+                        } else if !conv_gemm {
+                            crate::cpu_fast::conv2d(
+                                &v[0],
+                                &v[1],
+                                bias.as_ref(),
+                                *stride,
+                                *padding,
+                                *dilation,
+                                *groups,
+                            )
+                        } else {
+                            None
+                        };
+                        fast.unwrap_or_else(|| {
                             conv2d(
                                 v[0].clone(),
                                 v[1].clone(),
@@ -573,7 +604,21 @@ impl<B: Backend> Graph<B> {
                 }
                 Op::Relu => relu(v[0].clone()),
                 Op::Transpose(p) => v[0].clone().permute(*p),
-                Op::MatMul => v[0].clone().matmul(v[1].clone()),
+                Op::MatMul => {
+                    let [b0, c0, m, k] = v[0].dims();
+                    let [b1, c1, k1, n] = v[1].dims();
+                    let fast = (conv_gemm && b1 == 1 && c1 == 1 && k == k1)
+                        .then(|| {
+                            crate::fused::linear(
+                                &v[0].clone().reshape([b0 * c0 * m, k]),
+                                &v[1].clone().reshape([k, n]),
+                                crate::fused::Epilogue::default(),
+                            )
+                            .map(|y| y.reshape([b0, c0, m, n]))
+                        })
+                        .flatten();
+                    fast.unwrap_or_else(|| v[0].clone().matmul(v[1].clone()))
+                }
                 Op::Add => v[0].clone() + v[1].clone(),
                 Op::Mul => v[0].clone() * v[1].clone(),
                 Op::Bn { epsilon, .. } => {
@@ -607,8 +652,8 @@ pub struct Mdx<B: Backend> {
 }
 impl<B: Backend> Mdx<B> {
     pub fn load(path: &Path, optimized: bool, d: &B::Device) -> Result<Self> {
-        let config = MdxConfig::identify(path)?;
-        let bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let config = MdxConfig::from_sha256(&sha256_bytes(&bytes))?;
         let m = onnx_rs::parse(&bytes)?;
         let g = m.graph.as_ref().context("missing graph")?;
         for info in g.input.iter().chain(&g.output) {

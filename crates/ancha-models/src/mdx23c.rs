@@ -200,6 +200,12 @@ impl<B: Backend> Conv<B> {
         {
             return y;
         }
+        if !gemm
+            && let Some(y) =
+                crate::cpu_fast::conv2d(&x, &self.weight, None, self.stride, self.padding, [1, 1], 1)
+        {
+            return y;
+        }
         conv2d(
             x,
             self.weight.clone(),
@@ -342,6 +348,8 @@ impl<B: Backend> Up<B> {
         let x = self.norm.forward(x);
         let x = if o.conv_gemm {
             conv_transpose2d_gemm(x, self.weight.clone()).expect("checked non-overlapping upscale")
+        } else if let Some(y) = crate::cpu_fast::conv_transpose2d_k2s2(&x, &self.weight, None) {
+            y
         } else {
             conv_transpose2d(
                 x,

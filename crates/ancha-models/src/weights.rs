@@ -1,4 +1,4 @@
-use crate::config::Manifest;
+use crate::{config::Manifest, sha256_fast::{Sha256Fast, sha256_hex}};
 use anyhow::{Context, Result, ensure};
 use burn::{
     module::Param,
@@ -6,12 +6,15 @@ use burn::{
     tensor::{Tensor, TensorData, backend::Backend},
 };
 use safetensors::{SafeTensors, tensor::Dtype};
-use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs::File, io::Read, path::Path};
+
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    sha256_hex(bytes)
+}
 
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = File::open(path).with_context(|| format!("read {}", path.display()))?;
-    let mut hash = Sha256::new();
+    let mut hash = Sha256Fast::new();
     let mut buf = vec![0; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -20,15 +23,14 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hash.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash.finalize_hex())
 }
 
 /// Run `build` over `bytes` while their SHA-256 is computed on another thread, and
-/// return its result only if the digest matches. On CPUs without SHA extensions hashing
-/// an 830 MB package takes about 5 s, longer than parsing and uploading it.
+/// return its result only if the digest matches.
 pub fn verified<T>(bytes: &[u8], expected: &str, build: impl FnOnce() -> Result<T>) -> Result<T> {
     let (digest, built) = std::thread::scope(|scope| {
-        let hasher = scope.spawn(|| format!("{:x}", Sha256::digest(bytes)));
+        let hasher = scope.spawn(|| sha256_hex(bytes));
         let built = build();
         (
             hasher.join().expect("weight hashing thread panicked"),
@@ -88,8 +90,20 @@ impl<'a> Weights<'a> {
             "{name}: schema 1 requires F32 weights, got {:?}",
             view.dtype()
         );
-        let data: Vec<f32> = view
-            .data()
+        let raw = view.data();
+        let count = raw.len() / 4;
+        #[cfg(target_endian = "little")]
+        let data = {
+            let mut v = Vec::<f32>::with_capacity(count);
+            // SAFETY: `raw.len() == count * 4`, little-endian IEEE-754 f32 matches safetensors F32.
+            unsafe {
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), v.as_mut_ptr() as *mut u8, count * 4);
+                v.set_len(count);
+            }
+            v
+        };
+        #[cfg(not(target_endian = "little"))]
+        let data: Vec<f32> = raw
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes(b.try_into().expect("4-byte tensor element")))
             .collect();
