@@ -389,7 +389,10 @@ impl<B: Backend> Attention<B> {
                     Ok(gated) => gated,
                     Err((att_hm, gate_logits)) => {
                         let gates = sigmoid(gate_logits).reshape([groups, tokens, h, 1]);
-                        att_hm.swap_dims(1, 2).mul(gates).reshape([groups, tokens, h * d])
+                        att_hm
+                            .swap_dims(1, 2)
+                            .mul(gates)
+                            .reshape([groups, tokens, h * d])
                     }
                 };
                 return linear3(&self.output, out, plan);
@@ -410,14 +413,21 @@ impl<B: Backend> Attention<B> {
         };
         let v = split(linear3(&self.v, x.clone(), plan));
         let out = if plan.host_fast_ops && !plan.fused_attention {
-            let att_hm =
-                prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan);
+            let att_hm = prescaled_attention(
+                q.swap_dims(1, 2),
+                k.swap_dims(1, 2),
+                v.swap_dims(1, 2),
+                plan,
+            );
             let gate_logits = linear3(&self.gates, x, plan);
             match crate::cpu_fast::gate_and_flatten(att_hm, gate_logits, parallel) {
                 Ok(gated) => gated,
                 Err((att_hm, gate_logits)) => {
                     let gates = sigmoid(gate_logits).reshape([groups, tokens, h, 1]);
-                    att_hm.swap_dims(1, 2).mul(gates).reshape([groups, tokens, h * d])
+                    att_hm
+                        .swap_dims(1, 2)
+                        .mul(gates)
+                        .reshape([groups, tokens, h * d])
                 }
             }
         } else {
@@ -492,8 +502,13 @@ fn token_major_attention<B: Backend>(
         return out;
     }
     if plan.host_fast_ops {
-        return prescaled_attention(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2), plan)
-            .swap_dims(1, 2);
+        return prescaled_attention(
+            q.swap_dims(1, 2),
+            k.swap_dims(1, 2),
+            v.swap_dims(1, 2),
+            plan,
+        )
+        .swap_dims(1, 2);
     }
     let heads_major = |t: Tensor<B, 4>| dense(t.swap_dims(1, 2));
     prescaled_attention(heads_major(q), heads_major(k), heads_major(v), plan).swap_dims(1, 2)

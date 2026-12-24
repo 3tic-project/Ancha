@@ -435,10 +435,7 @@ mod cube {
             rotary: Option<(usize, usize)>,
         },
         /// `[weight [B, M, K], x [B, K, N], bias [B, M, 1]?]` → `[B, M, N]`.
-        BatchedLinear {
-            has_bias: bool,
-            apply_tanh: bool,
-        },
+        BatchedLinear { has_bias: bool, apply_tanh: bool },
         /// `[x, weight [o, depth, 1, 1], bias [o, 1, 1, 1]?]` → `[b, o, oh, ow]`.
         Conv {
             kernel: [usize; 2],
@@ -447,7 +444,10 @@ mod cube {
             bias: bool,
         },
         /// `[x, gamma, beta]` NCHW → normalized `x` + optional activation. `eps` is inside the root.
-        Norm { eps: f32, act: crate::cpu_fast::NormAct },
+        Norm {
+            eps: f32,
+            act: crate::cpu_fast::NormAct,
+        },
         /// `[x [rows, dim], scale [1, dim]?]` → L2-normalized rows (optionally scaled).
         UnitNorm { has_scale: bool },
         /// `[x [G, T, D]]` → `[T, G, D]`.

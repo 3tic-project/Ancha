@@ -34,10 +34,7 @@ mod avx2 {
         ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wk:expr) => {{
             let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
             let ch = ($e & $f) ^ (!$e & $g);
-            let t1 = $h
-                .wrapping_add($wk)
-                .wrapping_add(ch)
-                .wrapping_add(s1);
+            let t1 = $h.wrapping_add($wk).wrapping_add(ch).wrapping_add(s1);
             let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
             let maj = ($a & ($b | $c)) | ($b & $c);
             let t2 = s0.wrapping_add(maj);
@@ -89,7 +86,7 @@ mod avx2 {
         let mut wk = [[0u32; 8]; 64];
         let mut w = [_mm256_setzero_si256(); 16];
 
-        for chunk in blocks.chunks_exact(512) {
+        for chunk in blocks.as_chunks::<512>().0 {
             let base = chunk.as_ptr();
             // Load and transpose 8 blocks × 16 big-endian u32 words so lane j holds block j.
             for g in 0..4usize {
@@ -146,17 +143,15 @@ mod avx2 {
                 let wm15 = w[(t - 15) & 15];
                 let wm2 = w[(t - 2) & 15];
                 let s0 = _mm256_xor_si256(
-                    _mm256_xor_si256(
-                        unsafe { rotr32::<7, 25>(wm15) },
-                        unsafe { rotr32::<18, 14>(wm15) },
-                    ),
+                    _mm256_xor_si256(unsafe { rotr32::<7, 25>(wm15) }, unsafe {
+                        rotr32::<18, 14>(wm15)
+                    }),
                     _mm256_srli_epi32::<3>(wm15),
                 );
                 let s1 = _mm256_xor_si256(
-                    _mm256_xor_si256(
-                        unsafe { rotr32::<17, 15>(wm2) },
-                        unsafe { rotr32::<19, 13>(wm2) },
-                    ),
+                    _mm256_xor_si256(unsafe { rotr32::<17, 15>(wm2) }, unsafe {
+                        rotr32::<19, 13>(wm2)
+                    }),
                     _mm256_srli_epi32::<10>(wm2),
                 );
                 let wt = _mm256_add_epi32(
@@ -230,7 +225,7 @@ enum Impl {
     #[cfg(target_arch = "x86_64")]
     Avx2 {
         state: [u32; 8],
-        buf: [u8; 512],
+        buf: Box<[u8; 512]>,
         buf_len: usize,
         total_bytes: u64,
     },
@@ -251,7 +246,7 @@ impl Sha256Fast {
         if avx2::use_avx2_bmi2() {
             return Self(Impl::Avx2 {
                 state: avx2::INIT,
-                buf: [0u8; 512],
+                buf: Box::new([0u8; 512]),
                 buf_len: 0,
                 total_bytes: 0,
             });
@@ -275,7 +270,7 @@ impl Sha256Fast {
                     *buf_len += take;
                     data = &data[take..];
                     if *buf_len == 512 {
-                        unsafe { avx2::compress_8blocks(state, buf) };
+                        unsafe { avx2::compress_8blocks(state, buf.as_slice()) };
                         *buf_len = 0;
                     }
                 }
@@ -374,7 +369,11 @@ mod tests {
                 pos = end;
                 step = (step * 3 + 11) % 700 + 1;
             }
-            assert_eq!(h.finalize_hex(), expected, "streaming mismatch at len={len}");
+            assert_eq!(
+                h.finalize_hex(),
+                expected,
+                "streaming mismatch at len={len}"
+            );
 
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2")
@@ -384,12 +383,16 @@ mod tests {
                 // Directly exercise AVX2 path even on CPUs that also have SHA-NI.
                 let mut h = Sha256Fast(Impl::Avx2 {
                     state: avx2::INIT,
-                    buf: [0u8; 512],
+                    buf: Box::new([0u8; 512]),
                     buf_len: 0,
                     total_bytes: 0,
                 });
                 h.update(&data);
-                assert_eq!(h.finalize_hex(), expected, "avx2 direct mismatch at len={len}");
+                assert_eq!(
+                    h.finalize_hex(),
+                    expected,
+                    "avx2 direct mismatch at len={len}"
+                );
             }
         }
     }

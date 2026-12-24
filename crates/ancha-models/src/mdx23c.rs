@@ -201,8 +201,15 @@ impl<B: Backend> Conv<B> {
             return y;
         }
         if !gemm
-            && let Some(y) =
-                crate::cpu_fast::conv2d(&x, &self.weight, None, self.stride, self.padding, [1, 1], 1)
+            && let Some(y) = crate::cpu_fast::conv2d(
+                &x,
+                &self.weight,
+                None,
+                self.stride,
+                self.padding,
+                [1, 1],
+                1,
+            )
         {
             return y;
         }

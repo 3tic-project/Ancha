@@ -608,7 +608,8 @@ pub fn launch<R: CubeRuntime>(
     let out_h = (height + 2 * padding[0] - kernel[0]) / stride[0] + 1;
     let out_w = (width + 2 * padding[1] - kernel[1]) / stride[1] + 1;
     assert!(
-        height + 2 * padding[0] < OOB_ORIGIN as usize && width + 2 * padding[1] < OOB_ORIGIN as usize,
+        height + 2 * padding[0] < OOB_ORIGIN as usize
+            && width + 2 * padding[1] < OOB_ORIGIN as usize,
         "conv2d spatial dimensions exceed u32 coordinate bound"
     );
     let (x, weight) = (into_contiguous(x), into_contiguous(weight));

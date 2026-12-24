@@ -64,12 +64,7 @@ fn block_sum<F: Float>(value: F, tid: usize, shared: &mut SharedMemory<F>) -> F 
 }
 
 #[cube]
-fn block_sum_pair<F: Float>(
-    v1: F,
-    v2: F,
-    tid: usize,
-    shared: &mut SharedMemory<F>,
-) -> (F, F) {
+fn block_sum_pair<F: Float>(v1: F, v2: F, tid: usize, shared: &mut SharedMemory<F>) -> (F, F) {
     let w1 = warp_sum::<F>(v1);
     let w2 = warp_sum::<F>(v2);
     let warp = tid / 32;

@@ -1,4 +1,7 @@
-use crate::{config::Manifest, sha256_fast::{Sha256Fast, sha256_hex}};
+use crate::{
+    config::Manifest,
+    sha256_fast::{Sha256Fast, sha256_hex},
+};
 use anyhow::{Context, Result, ensure};
 use burn::{
     module::Param,

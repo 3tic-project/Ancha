@@ -47,7 +47,10 @@ impl Stft {
             window_scaled: {
                 let scale = 1.0 / n_fft as f32;
                 (0..n_fft)
-                    .map(|i| (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos()) * scale)
+                    .map(|i| {
+                        (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n_fft as f32).cos())
+                            * scale
+                    })
                     .collect()
             },
             window_sq: {

@@ -572,13 +572,7 @@ impl<B: Backend> Graph<B> {
                         })
                     } else {
                         let fast = if conv_gemm && *groups == 1 && *dilation == [1, 1] {
-                            conv2d_gemm(
-                                v[0].clone(),
-                                v[1].clone(),
-                                bias.clone(),
-                                *stride,
-                                *padding,
-                            )
+                            conv2d_gemm(v[0].clone(), v[1].clone(), bias.clone(), *stride, *padding)
                         } else if !conv_gemm {
                             crate::cpu_fast::conv2d(
                                 &v[0],

@@ -105,16 +105,15 @@ mod inner {
     fn fast_exp_f32(x: f32) -> f32 {
         let clamped = x.clamp(-87.0, 88.0);
         const LOG2E: f32 = std::f32::consts::LOG2_E;
-        const LN2_HI: f32 = 0.693145751953125;
-        const LN2_LO: f32 = 1.428606765330187e-6;
+        const LN2_HI: f32 = 0.693_145_75;
+        const LN2_LO: f32 = 1.428_606_8e-6;
         let k = (clamped * LOG2E).round_ties_even() as i32;
         let fx = k as f32;
         let r = (clamped - fx * LN2_HI) - fx * LN2_LO;
         let p = 1.0
             + r * (1.0
                 + r * (0.5
-                    + r * (0.16666667
-                        + r * (0.041666668 + r * (0.008333334 + r * 0.0013888889)))));
+                    + r * (0.16666667 + r * (0.041666668 + r * (0.008333334 + r * 0.0013888889)))));
         let pow2 = f32::from_bits(((k + 127) as u32) << 23);
         p * pow2
     }
@@ -125,9 +124,8 @@ mod inner {
         let ax = f32::from_bits(z.to_bits() & 0x7fff_ffff);
         let t = 1.0 / (1.0 + 0.3275911 * ax);
         let poly = t
-            * (0.254829592
-                + t * (-0.284496736
-                    + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+            * (0.254_829_6
+                + t * (-0.284_496_72 + t * (1.421_413_8 + t * (-1.453_152_1 + t * 1.061_405_4))));
         let erf_abs = 1.0 - poly * fast_exp_f32(-ax * ax);
         let erf_val = f32::from_bits(erf_abs.to_bits() | (z.to_bits() & 0x8000_0000));
         0.5 * x * (1.0 + erf_val)
@@ -186,13 +184,15 @@ mod inner {
         #[target_feature(enable = "avx2,fma")]
         #[inline]
         pub fn exp_ps(x: __m256) -> __m256 {
-            let clamped =
-                _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.0)), _mm256_set1_ps(88.0));
+            let clamped = _mm256_min_ps(
+                _mm256_max_ps(x, _mm256_set1_ps(-87.0)),
+                _mm256_set1_ps(88.0),
+            );
             let kf = _mm256_mul_ps(clamped, _mm256_set1_ps(std::f32::consts::LOG2_E));
             let ki = _mm256_cvtps_epi32(kf);
             let fx = _mm256_cvtepi32_ps(ki);
-            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693145751953125), clamped);
-            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(1.428606765330187e-6), r);
+            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693_145_75), clamped);
+            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(1.428_606_8e-6), r);
             let mut p = _mm256_set1_ps(0.0013888889);
             p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.008333334));
             p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.041666668));
@@ -212,8 +212,8 @@ mod inner {
             let kf = _mm256_mul_ps(clamped, _mm256_set1_ps(std::f32::consts::LOG2_E));
             let ki = _mm256_cvtps_epi32(kf);
             let fx = _mm256_cvtepi32_ps(ki);
-            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693145751953125), clamped);
-            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(1.428606765330187e-6), r);
+            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693_145_75), clamped);
+            let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(1.428_606_8e-6), r);
             let mut p = _mm256_set1_ps(0.0013888889);
             p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.008333334));
             p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.041666668));
@@ -234,11 +234,11 @@ mod inner {
             let ax = _mm256_andnot_ps(sign_mask, z);
             let denom = _mm256_fmadd_ps(_mm256_set1_ps(0.3275911), ax, one);
             let t = _mm256_div_ps(one, denom);
-            let mut poly = _mm256_set1_ps(1.061405429);
-            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(-1.453152027));
-            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(1.421413741));
-            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(-0.284496736));
-            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(0.254829592));
+            let mut poly = _mm256_set1_ps(1.061_405_4);
+            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(-1.453_152_1));
+            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(1.421_413_8));
+            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(-0.284_496_72));
+            poly = _mm256_fmadd_ps(poly, t, _mm256_set1_ps(0.254_829_6));
             poly = _mm256_mul_ps(poly, t);
             let neg_x2 = _mm256_fnmadd_ps(ax, ax, _mm256_setzero_ps());
             let e = exp_nonpos_ps(neg_x2);
@@ -410,12 +410,11 @@ mod inner {
         }
 
         #[target_feature(enable = "avx2,fma")]
-        pub unsafe fn glu_mul_sigmoid_into(val: &[f32], gate: &[f32], dst: &mut [f32]) {
+        pub unsafe fn glu_mul_sigmoid_into_ptr(val: &[f32], gate: &[f32], dp: *mut f32) {
             unsafe {
-                let len = dst.len();
+                let len = val.len();
                 let vp = val.as_ptr();
                 let gp = gate.as_ptr();
-                let dp = dst.as_mut_ptr();
                 let one = _mm256_set1_ps(1.0);
                 let sign = _mm256_set1_ps(-0.0);
                 let mut i = 0;
@@ -933,7 +932,8 @@ mod inner {
                     let row = dp.add(r * cols);
                     let mut i = 0;
                     while i + 16 <= cols {
-                        let v0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let v0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         let v1 = _mm256_add_ps(
                             _mm256_loadu_ps(row.add(i + 8)),
                             _mm256_loadu_ps(bp.add(i + 8)),
@@ -943,7 +943,8 @@ mod inner {
                         i += 16;
                     }
                     while i + 8 <= cols {
-                        let v0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let v0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         _mm256_storeu_ps(row.add(i), gelu_ps(v0));
                         i += 8;
                     }
@@ -964,7 +965,8 @@ mod inner {
                     let row = dp.add(r * cols);
                     let mut i = 0;
                     while i + 16 <= cols {
-                        let y0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let y0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         let y1 = _mm256_add_ps(
                             _mm256_loadu_ps(row.add(i + 8)),
                             _mm256_loadu_ps(bp.add(i + 8)),
@@ -974,7 +976,8 @@ mod inner {
                         i += 16;
                     }
                     while i + 8 <= cols {
-                        let y0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let y0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         _mm256_storeu_ps(row.add(i), y0);
                         i += 8;
                     }
@@ -1008,7 +1011,8 @@ mod inner {
                     let mut s1 = _mm256_setzero_ps();
                     let mut i = 0;
                     while i + 16 <= cols {
-                        let v0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let v0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         let v1 = _mm256_add_ps(
                             _mm256_loadu_ps(row.add(i + 8)),
                             _mm256_loadu_ps(bp.add(i + 8)),
@@ -1020,7 +1024,8 @@ mod inner {
                         i += 16;
                     }
                     if i + 8 <= cols {
-                        let v0 = _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
+                        let v0 =
+                            _mm256_add_ps(_mm256_loadu_ps(row.add(i)), _mm256_loadu_ps(bp.add(i)));
                         _mm256_storeu_ps(row.add(i), v0);
                         s0 = _mm256_fmadd_ps(v0, v0, s0);
                         i += 8;
@@ -1128,8 +1133,9 @@ mod inner {
                     kd[2 * i] = y0 * kc - y1 * ksin;
                     kd[2 * i + 1] = y1 * kc + y0 * ksin;
                 }
-                v_g[dst_off..dst_off + head_dim]
-                    .copy_from_slice(&row[2 * inner + h * head_dim..2 * inner + (h + 1) * head_dim]);
+                v_g[dst_off..dst_off + head_dim].copy_from_slice(
+                    &row[2 * inner + h * head_dim..2 * inner + (h + 1) * head_dim],
+                );
                 gates_g[t * heads + h] = row[3 * inner + h] + gate_bias[h];
             }
         }
@@ -2376,7 +2382,14 @@ mod inner {
         }
 
         // Keep weight & bias tensors alive across the parallel region above.
-        drop((packed_ft, out_ft, ff_in_ft, ff_out_ft, ff_in_b_ft, ff_out_b_ft));
+        drop((
+            packed_ft,
+            out_ft,
+            ff_in_ft,
+            ff_out_ft,
+            ff_in_b_ft,
+            ff_out_b_ft,
+        ));
         Ok(from_flex(ft))
     }
 
@@ -2398,32 +2411,32 @@ mod inner {
         let half_elems = width * t;
         let total = count * half_elems;
         let mut out = Vec::<f32>::with_capacity(total);
-        // SAFETY: every element of `out` is initialized below before returning.
-        unsafe { out.set_len(total) };
+        let out_ptr = SendMutPtr(out.as_mut_ptr());
         let use_avx2 = has_avx2_fma();
-        let run_band = |(b, dst_b): (usize, &mut [f32])| {
+        let run_band = |b: usize| {
             let base = b * 2 * half_elems;
             let v_sl = &src[base..base + half_elems];
             let g_sl = &src[base + half_elems..base + 2 * half_elems];
+            let dst_ptr = unsafe { out_ptr.as_ptr().add(b * half_elems) };
             #[cfg(target_arch = "x86_64")]
             if use_avx2 {
-                unsafe { avx2::glu_mul_sigmoid_into(v_sl, g_sl, dst_b) };
+                unsafe { avx2::glu_mul_sigmoid_into_ptr(v_sl, g_sl, dst_ptr) };
                 return;
             }
             let _ = use_avx2;
-            for ((d, &v), &g) in dst_b.iter_mut().zip(v_sl).zip(g_sl) {
-                *d = v * fast_sigmoid_f32(g);
+            for i in 0..half_elems {
+                unsafe { *dst_ptr.add(i) = v_sl[i] * fast_sigmoid_f32(g_sl[i]) };
             }
         };
         if parallel && total >= 32_768 && count > 1 {
-            out.par_chunks_exact_mut(half_elems)
-                .enumerate()
-                .for_each(run_band);
+            (0..count).into_par_iter().for_each(run_band);
         } else {
-            out.chunks_exact_mut(half_elems)
-                .enumerate()
-                .for_each(run_band);
+            for b in 0..count {
+                run_band(b);
+            }
         }
+        // SAFETY: every element in `0..total` was written across bands `0..count` above.
+        unsafe { out.set_len(total) };
         Ok(from_flex(from_f32_vec(out, Shape::from([count, width, t]))))
     }
 
@@ -2516,8 +2529,8 @@ mod inner {
                 let src_c = &x_b[c * in_plane..(c + 1) * in_plane];
                 for ky in 0..2usize {
                     let k0 = (c * 2 + ky) * 2;
-                    let (d0_part, d1_part) = col_buf[k0 * tile_cols..(k0 + 2) * tile_cols]
-                        .split_at_mut(tile_cols);
+                    let (d0_part, d1_part) =
+                        col_buf[k0 * tile_cols..(k0 + 2) * tile_cols].split_at_mut(tile_cols);
                     for r in 0..tile_h {
                         let s_row = &src_c[((oh0 + r) * 2 + ky) * w..];
                         let d0 = &mut d0_part[r * ow..(r + 1) * ow];
@@ -2620,8 +2633,7 @@ mod inner {
         let k = ci * kh * kw;
         let total_out = b * co * out_plane;
         let mut out = Vec::<f32>::with_capacity(total_out);
-        // SAFETY: every output element is written by `gemm::gemm(..., read_dst=false)` below.
-        unsafe { out.set_len(total_out) };
+        let out_ptr = SendMutPtr(out.as_mut_ptr());
         let use_avx2 = has_avx2_fma();
 
         // Pointwise 1×1 stride-1 pad-0: zero im2col, direct GEMM on contiguous [ci, H*W].
@@ -2629,13 +2641,13 @@ mod inner {
             let w_ptr = w_slice.as_ptr();
             for bi in 0..b {
                 let x_b = &x_slice[bi * ci * in_plane..];
-                let out_b = &mut out[bi * co * out_plane..(bi + 1) * co * out_plane];
+                let out_b_ptr = unsafe { out_ptr.as_ptr().add(bi * co * out_plane) };
                 unsafe {
                     gemm::gemm(
                         co,
                         out_plane,
                         ci,
-                        out_b.as_mut_ptr(),
+                        out_b_ptr,
                         1,
                         out_plane as isize,
                         false,
@@ -2654,16 +2666,17 @@ mod inner {
                     );
                 }
                 if let Some(bias_s) = b_slice {
+                    let out_b =
+                        unsafe { std::slice::from_raw_parts_mut(out_b_ptr, co * out_plane) };
                     out_b
                         .par_chunks_exact_mut(out_plane)
                         .enumerate()
                         .for_each(|(c, plane)| add_scalar_slice(plane, bias_s[c], use_avx2));
                 }
             }
-            return Some(from_flex(from_f32_vec(
-                out,
-                Shape::from([b, co, oh, ow]),
-            )));
+            // SAFETY: every element in `0..total_out` was written by `gemm::gemm` above.
+            unsafe { out.set_len(total_out) };
+            return Some(from_flex(from_f32_vec(out, Shape::from([b, co, oh, ow]))));
         }
 
         let threads = rayon::current_num_threads().max(1);
@@ -2684,16 +2697,12 @@ mod inner {
                 }
             }
             let w_ptr = SendConstPtr(w_slice.as_ptr());
-            let out_ptr = SendMutPtr(out.as_mut_ptr());
             strips.into_par_iter().for_each(|(bi, oh0, th)| {
                 let tile_cols = th * ow;
                 let x_b = &x_slice[bi * ci * in_plane..(bi + 1) * ci * in_plane];
                 with_conv_scratch(k * tile_cols, |col_buf| {
-                    im2col_strip(
-                        x_b, col_buf, ci, h, w, kh, kw, sh, sw, ph, pw, oh0, th, ow,
-                    );
-                    let dst_base =
-                        unsafe { out_ptr.as_ptr().add(bi * co * out_plane + oh0 * ow) };
+                    im2col_strip(x_b, col_buf, ci, h, w, kh, kw, sh, sw, ph, pw, oh0, th, ow);
+                    let dst_base = unsafe { out_ptr.as_ptr().add(bi * co * out_plane + oh0 * ow) };
                     unsafe {
                         gemm::gemm(
                             co,
@@ -2734,9 +2743,7 @@ mod inner {
             // Small spatial planes (deep U-Net / bottleneck layers): build full im2col in parallel
             // across input channels and run parallel GEMM across all cores.
             let col_len = k * out_plane;
-            let mut col_buf = Vec::<f32>::with_capacity(col_len);
-            // SAFETY: every channel chunk of `col_buf` is fully written below.
-            unsafe { col_buf.set_len(col_len) };
+            let mut col_buf = vec![0.0f32; col_len];
             let kh_kw = kh * kw;
             let chan_col_stride = kh_kw * out_plane;
             let w_ptr = w_slice.as_ptr();
@@ -2763,13 +2770,13 @@ mod inner {
                             ow,
                         );
                     });
-                let out_b = &mut out[bi * co * out_plane..(bi + 1) * co * out_plane];
+                let out_b_ptr = unsafe { out_ptr.as_ptr().add(bi * co * out_plane) };
                 unsafe {
                     gemm::gemm(
                         co,
                         out_plane,
                         k,
-                        out_b.as_mut_ptr(),
+                        out_b_ptr,
                         1,
                         out_plane as isize,
                         false,
@@ -2788,6 +2795,8 @@ mod inner {
                     );
                 }
                 if let Some(bias_s) = b_slice {
+                    let out_b =
+                        unsafe { std::slice::from_raw_parts_mut(out_b_ptr, co * out_plane) };
                     out_b
                         .par_chunks_exact_mut(out_plane)
                         .enumerate()
@@ -2795,10 +2804,9 @@ mod inner {
                 }
             }
         }
-        Some(from_flex(from_f32_vec(
-            out,
-            Shape::from([b, co, oh, ow]),
-        )))
+        // SAFETY: every element in `0..total_out` was written by `gemm::gemm` above.
+        unsafe { out.set_len(total_out) };
+        Some(from_flex(from_f32_vec(out, Shape::from([b, co, oh, ow]))))
     }
 
     /// Fast NCHW `conv_transpose2d` for `Flex` when `kernel == stride == [2, 2]`, `pad == 0`,
@@ -2852,8 +2860,6 @@ mod inner {
         let out_plane = oh * ow;
         let total_out = b * co * out_plane;
         let mut out = Vec::<f32>::with_capacity(total_out);
-        // SAFETY: every output pixel is written by the 2×2 scatter below.
-        unsafe { out.set_len(total_out) };
 
         let threads = rayon::current_num_threads().max(1);
         let target_pos = 1024usize;
@@ -2907,36 +2913,30 @@ mod inner {
                     let c_base = unsafe { out_ptr.as_ptr().add((bi * co + c) * out_plane) };
                     for r in 0..th {
                         let r_off = r * w;
-                        let dst_even = unsafe {
-                            std::slice::from_raw_parts_mut(c_base.add(((ih0 + r) * 2) * ow), ow)
-                        };
-                        let dst_odd = unsafe {
-                            std::slice::from_raw_parts_mut(
-                                c_base.add(((ih0 + r) * 2 + 1) * ow),
-                                ow,
-                            )
-                        };
+                        let dst_even = unsafe { c_base.add(((ih0 + r) * 2) * ow) };
+                        let dst_odd = unsafe { c_base.add(((ih0 + r) * 2 + 1) * ow) };
                         for col in 0..w {
                             let idx = r_off + col;
-                            dst_even[col * 2] = t00[idx] + bv;
-                            dst_even[col * 2 + 1] = t01[idx] + bv;
-                            dst_odd[col * 2] = t10[idx] + bv;
-                            dst_odd[col * 2 + 1] = t11[idx] + bv;
+                            unsafe {
+                                *dst_even.add(col * 2) = t00[idx] + bv;
+                                *dst_even.add(col * 2 + 1) = t01[idx] + bv;
+                                *dst_odd.add(col * 2) = t10[idx] + bv;
+                                *dst_odd.add(col * 2 + 1) = t11[idx] + bv;
+                            }
                         }
                     }
                 }
             });
         });
+        // SAFETY: every output pixel in `0..total_out` was written by the 2×2 scatter above.
+        unsafe { out.set_len(total_out) };
 
-        Some(from_flex(from_f32_vec(
-            out,
-            Shape::from([b, co, oh, ow]),
-        )))
+        Some(from_flex(from_f32_vec(out, Shape::from([b, co, oh, ow]))))
     }
 
     pub fn run_scoped<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
         let f = &f;
-        (0..count).into_par_iter().map(move |i| f(i)).collect()
+        (0..count).into_par_iter().map(f).collect()
     }
 }
 

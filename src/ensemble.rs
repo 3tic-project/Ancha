@@ -158,7 +158,7 @@ fn blend(
         let mut selected = stft.forward(&planes[0][lo..hi])?;
         if method == Method::BandAvg {
             let w0 = &bands[0];
-            for frame in selected.data.chunks_exact_mut(BINS) {
+            for frame in selected.data.as_chunks_mut::<BINS>().0 {
                 for (z, &w) in frame.iter_mut().zip(w0) {
                     *z *= w;
                 }
@@ -185,8 +185,10 @@ fn blend(
                     let wi = &bands[index];
                     for (dst_frame, src_frame) in selected
                         .data
-                        .chunks_exact_mut(BINS)
-                        .zip(next.data.chunks_exact(BINS))
+                        .as_chunks_mut::<BINS>()
+                        .0
+                        .iter_mut()
+                        .zip(next.data.as_chunks::<BINS>().0)
                     {
                         for ((z, &other), &w) in dst_frame.iter_mut().zip(src_frame).zip(wi) {
                             *z += other * w;

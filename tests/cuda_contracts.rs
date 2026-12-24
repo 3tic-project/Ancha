@@ -412,14 +412,24 @@ fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
         let beta = wave([1, shape[1], 1, 1], 1.7, &d);
         let base = fused::instance_norm(&x, &gamma, &beta, eps).expect("instance_norm");
         let silu_ref = base.clone() * sigmoid(base.clone());
-        let silu_fused =
-            fused::instance_norm_act(&x, &gamma, &beta, eps, ancha_models::cpu_fast::NormAct::Silu)
-                .expect("instance_norm_silu");
+        let silu_fused = fused::instance_norm_act(
+            &x,
+            &gamma,
+            &beta,
+            eps,
+            ancha_models::cpu_fast::NormAct::Silu,
+        )
+        .expect("instance_norm_silu");
         assert!(max_abs(silu_ref, silu_fused) < 1e-5);
         let gelu_ref = gelu(base);
-        let gelu_fused =
-            fused::instance_norm_act(&x, &gamma, &beta, eps, ancha_models::cpu_fast::NormAct::Gelu)
-                .expect("instance_norm_gelu");
+        let gelu_fused = fused::instance_norm_act(
+            &x,
+            &gamma,
+            &beta,
+            eps,
+            ancha_models::cpu_fast::NormAct::Gelu,
+        )
+        .expect("instance_norm_gelu");
         assert!(max_abs(gelu_ref, gelu_fused) < 1e-5);
     }
     // Verify 1-pass shifted variance keeps full precision even with a large DC offset.
@@ -445,12 +455,7 @@ fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
         vals[..dim].fill(0.0);
         let x = Tensor::<Cuda, 2>::from_data(TensorData::new(vals, [rows, dim]), &d);
         let scale = wave([dim], 0.7, &d).add_scalar(1.2);
-        let denom = x
-            .clone()
-            .mul(x.clone())
-            .sum_dim(1)
-            .sqrt()
-            .clamp_min(1e-12);
+        let denom = x.clone().mul(x.clone()).sum_dim(1).sqrt().clamp_min(1e-12);
         let expected_unit = x.clone().div(denom);
         let actual_unit = fused::unit_norm(&x).expect("unit_norm");
         assert!(
@@ -482,9 +487,15 @@ fn cuda_fused_instance_norm_act_unit_norm_and_transpose_match_reference() {
     let x_data: Vec<f32> = (0..301 * 24 * 8)
         .map(|i| (i as f32 * 0.29).cos() * 0.5)
         .collect();
-    let wf = Tensor::<Flex, 3>::from_data(TensorData::new(w_data.clone(), [24, 512, 8]), &Default::default());
-    let xf = Tensor::<Flex, 3>::from_data(TensorData::new(x_data.clone(), [301, 24, 8]), &Default::default())
-        .permute([1, 2, 0]);
+    let wf = Tensor::<Flex, 3>::from_data(
+        TensorData::new(w_data.clone(), [24, 512, 8]),
+        &Default::default(),
+    );
+    let xf = Tensor::<Flex, 3>::from_data(
+        TensorData::new(x_data.clone(), [301, 24, 8]),
+        &Default::default(),
+    )
+    .permute([1, 2, 0]);
     let expected: Vec<f32> = wf.matmul(xf).into_data().to_vec().unwrap();
     let wc = Tensor::<Cuda, 3>::from_data(TensorData::new(w_data, [24, 512, 8]), &d);
     let xc = ancha_models::roformer::dense(

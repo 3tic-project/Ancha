@@ -143,7 +143,7 @@ fn mdx_instance_norm_uses_epsilon_1e5_and_biased_variance_per_batch_channel() {
         .into_data()
         .to_vec()
         .unwrap();
-    for (group, x) in values.chunks_exact(6).enumerate() {
+    for (group, x) in values.as_chunks::<6>().0.iter().enumerate() {
         let mean = x.iter().sum::<f32>() / 6.;
         let var = x.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / 6.;
         let c = group % 2;
